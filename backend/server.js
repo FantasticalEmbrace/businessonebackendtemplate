@@ -278,6 +278,7 @@ const allowedOrigins = [
     'http://localhost:5500', // VS Code Live Server and similar
     'http://localhost:5173', // Vite dev
     'http://localhost:4173', // Vite preview
+    'http://localhost:4187', // Vanguard Rainbow Next marketing face (local)
     'http://localhost:8080',
     'http://localhost:8765', // python -m http.server local preview
     'http://127.0.0.1:8000',
@@ -286,6 +287,7 @@ const allowedOrigins = [
     'http://127.0.0.1:5500',
     'http://127.0.0.1:5173',
     'http://127.0.0.1:4173',
+    'http://127.0.0.1:4187', // Vanguard Rainbow Next marketing face (local)
     'http://127.0.0.1:8080',
     'http://127.0.0.1:8765', // python -m http.server local preview
     // Capacitor Android/iOS WebView origins
@@ -1051,19 +1053,29 @@ app.post('/api/auth/forgot-password', authLimiter, userForgotPasswordValidation,
 
             try {
                 const first = String(u.first_name || '').trim() || 'there';
-                const result = await sendMail({
-                    to: u.email,
-                    subject: 'Business One — reset your password',
-                    html: `
-                        <h2>Password reset</h2>
+                const { resolveMerchantOutboundIdentity, wrapMerchantCustomerEmail, merchantCtaButton } =
+                    require('./utils/merchantOutboundMail');
+                const identity = await resolveMerchantOutboundIdentity(pool);
+                const branding = identity.branding;
+                const storeName = identity.storeName;
+                const bodyHtml = `
                         <p>Hello ${first},</p>
-                        <p>We received a request to reset the password for your store account.</p>
-                        <p><a href="${resetUrl}" style="background:#ff9b1f;color:#fff;padding:10px 20px;text-decoration:none;border-radius:5px;display:inline-block;">Choose a new password</a></p>
+                        <p>We received a request to reset the password for your ${storeName} account.</p>
+                        <p style="margin:24px 0 8px;">${merchantCtaButton(resetUrl, 'Choose a new password', branding)}</p>
                         <p>Or copy this link into your browser:</p>
                         <p style="word-break:break-all;">${resetUrl}</p>
-                        <p>This link expires in one hour. If you did not ask for this, you can ignore this email.</p>
-                    `,
-                    logTag: 'Customer password reset email'
+                        <p>This link expires in one hour. If you did not ask for this, you can ignore this email.</p>`;
+                const result = await sendMail({
+                    to: u.email,
+                    subject: `${storeName} — reset your password`,
+                    html: wrapMerchantCustomerEmail({
+                        branding,
+                        headline: 'Password reset',
+                        preheader: `Reset your ${storeName} password`,
+                        bodyHtml
+                    }),
+                    logTag: 'Customer password reset email',
+                    ...identity.mailFields
                 });
                 if (!result.sent) {
                     logger.info('Customer password reset (SMTP not configured):', { email: u.email, resetUrl });

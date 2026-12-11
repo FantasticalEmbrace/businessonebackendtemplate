@@ -16,7 +16,8 @@ const {
     sendAppointmentCancelledEmail,
     sendAppointmentCancelledStoreEmail,
     sendAppointmentRescheduledEmail,
-    sendAppointmentRescheduledStoreEmail
+    sendAppointmentRescheduledStoreEmail,
+    resolveStoreNotifyRecipients
 } = require('../services/schedulingAppointmentEmail');
 const {
     isStoreDateTimeInFuture,
@@ -279,7 +280,7 @@ function isSchedulingBookingFinalized(row) {
     return pay === 'paid';
 }
 
-async function finalizeSchedulingBookingAfterInsert(pool, bookingId, payload) {
+async function finalizeSchedulingBookingAfterInsert(pool, bookingId, payload, merchantId = null) {
     const {
         firstName,
         lastName,
@@ -331,15 +332,20 @@ async function finalizeSchedulingBookingAfterInsert(pool, bookingId, payload) {
 
     try {
         await withTimeout(
-            sendSchedulingBookingConfirmations(bookingId, {
-                firstName,
-                lastName,
-                email,
-                phone,
-                preferredDate,
-                preferredTime,
-                notes: notes || null
-            }),
+            sendSchedulingBookingConfirmations(
+                pool,
+                bookingId,
+                {
+                    firstName,
+                    lastName,
+                    email,
+                    phone,
+                    preferredDate,
+                    preferredTime,
+                    notes: notes || null
+                },
+                merchantId
+            ),
             15000,
             'Scheduling confirmation email'
         );
@@ -348,7 +354,7 @@ async function finalizeSchedulingBookingAfterInsert(pool, bookingId, payload) {
     }
 }
 
-async function sendSchedulingBookingConfirmations(bookingId, emailFields) {
+async function sendSchedulingBookingConfirmations(pool, bookingId, emailFields, merchantId = null) {
     const emailPayload = {
         bookingId,
         firstName: emailFields.firstName,
@@ -360,8 +366,8 @@ async function sendSchedulingBookingConfirmations(bookingId, emailFields) {
     };
     try {
         await Promise.all([
-            sendBookingReceivedEmail(emailPayload),
-            sendBookingReceivedStoreEmail(emailPayload)
+            sendBookingReceivedEmail(emailPayload, { pool }),
+            sendBookingReceivedStoreEmail(emailPayload, { pool, merchantId })
         ]);
     } catch (emailErr) {
         logger.error('Scheduling booking notification email error (booking saved):', emailErr);
@@ -797,15 +803,20 @@ router.post('/book', schedulingBookingValidation, async (req, res) => {
         });
 
         if (shouldFinalize) {
-            void finalizeSchedulingBookingAfterInsert(req.pool, bookingId, {
-                firstName,
-                lastName,
-                email,
-                phone,
-                preferredDate,
-                preferredTime: normalizedTime,
-                notes: notes || null
-            });
+            void finalizeSchedulingBookingAfterInsert(
+                req.pool,
+                bookingId,
+                {
+                    firstName,
+                    lastName,
+                    email,
+                    phone,
+                    preferredDate,
+                    preferredTime: normalizedTime,
+                    notes: notes || null
+                },
+                req.merchantId || null
+            );
         }
     } catch (error) {
         logger.error('Scheduling booking error:', error);
@@ -917,8 +928,11 @@ router.post('/bookings/:id/cancel-appointment', schedulingCustomerEmailValidatio
 
         try {
             await Promise.all([
-                sendAppointmentCancelledEmail(prevPayload),
-                sendAppointmentCancelledStoreEmail(prevPayload)
+                sendAppointmentCancelledEmail(prevPayload, { pool: req.pool }),
+                sendAppointmentCancelledStoreEmail(prevPayload, {
+                    pool: req.pool,
+                    merchantId: req.merchantId || null
+                })
             ]);
         } catch (emailErr) {
             logger.error('Scheduling cancellation email error (cancel saved):', emailErr);
@@ -1002,8 +1016,13 @@ router.post('/bookings/:id/reschedule-appointment', schedulingCustomerReschedule
         const emailPayload = bookingEmailPayload(updated || booking);
         try {
             await Promise.all([
-                sendAppointmentRescheduledEmail(emailPayload, previousDate, previousTime),
-                sendAppointmentRescheduledStoreEmail(emailPayload, previousDate, previousTime)
+                sendAppointmentRescheduledEmail(emailPayload, previousDate, previousTime, {
+                    pool: req.pool
+                }),
+                sendAppointmentRescheduledStoreEmail(emailPayload, previousDate, previousTime, {
+                    pool: req.pool,
+                    merchantId: req.merchantId || null
+                })
             ]);
         } catch (emailErr) {
             logger.error('Scheduling reschedule email error (reschedule saved):', emailErr);
@@ -1142,6 +1161,169 @@ router.post('/create-calendar-event', async (req, res) => {
     } catch (error) {
         logger.error('Create calendar event error:', error);
         res.status(500).json({ error: 'Internal server error' });
+    }
+});
+
+/**
+ * Digital business card / website lead capture.
+ * Emails scheduling_notify_email (or store admins) — same inbox as booking alerts.
+ * Body: { name, email?, phone?, message?, interest? } — name + (email or phone) required.
+ */
+const leadRateByIp = new Map();
+function allowLeadSubmit(ip) {
+    const key = String(ip || 'unknown');
+    const now = Date.now();
+    const windowMs = 15 * 60 * 1000;
+    const max = 8;
+    let entry = leadRateByIp.get(key);
+    if (!entry || now - entry.start > windowMs) {
+        entry = { start: now, count: 0 };
+        leadRateByIp.set(key, entry);
+    }
+    entry.count += 1;
+    if (leadRateByIp.size > 5000) {
+        for (const [k, v] of leadRateByIp) {
+            if (now - v.start > windowMs) leadRateByIp.delete(k);
+        }
+    }
+    return entry.count <= max;
+}
+
+router.post('/lead', async (req, res) => {
+    try {
+        const ip = req.ip || req.headers['x-forwarded-for'] || req.socket?.remoteAddress || '';
+        if (!allowLeadSubmit(ip)) {
+            return res.status(429).json({ error: 'Too many submissions. Please try again later.' });
+        }
+
+        const name = String(req.body?.name || '').trim().slice(0, 200);
+        const email = String(req.body?.email || '').trim().slice(0, 200);
+        const phoneRaw = String(req.body?.phone || '').trim().slice(0, 40);
+        const message = String(req.body?.message || '').trim().slice(0, 2000);
+        const interest = String(req.body?.interest || '').trim().slice(0, 80).toLowerCase();
+        const source = String(req.body?.source || 'digital-card').trim().slice(0, 80);
+
+        if (!name) {
+            return res.status(400).json({ error: 'Name is required.' });
+        }
+        if (!email && !phoneRaw) {
+            return res.status(400).json({ error: 'Email or phone is required.' });
+        }
+        if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+            return res.status(400).json({ error: 'Enter a valid email address.' });
+        }
+
+        let phoneDigits = phoneRaw.replace(/\D/g, '');
+        if (phoneDigits.length === 11 && phoneDigits.startsWith('1')) {
+            phoneDigits = phoneDigits.slice(1);
+        }
+        if (phoneRaw && phoneDigits.length > 0 && phoneDigits.length !== 10) {
+            if (!email) {
+                return res.status(400).json({ error: 'Enter a valid 10-digit phone number.' });
+            }
+            phoneDigits = '';
+        }
+        const phone =
+            phoneDigits.length === 10
+                ? `(${phoneDigits.slice(0, 3)}) ${phoneDigits.slice(3, 6)}-${phoneDigits.slice(6)}`
+                : '';
+
+        const interestLabels = {
+            demo: 'Free in-home demo',
+            service: 'Service / repair',
+            question: 'General question',
+        };
+        const interestLabel = interestLabels[interest] || (interest ? interest : 'Not specified');
+
+        const recipients = await resolveStoreNotifyRecipients(req.pool, req.merchantId || null);
+        if (!recipients.length) {
+            logger.warn('Scheduling lead skipped — no store notify recipients', {
+                merchantId: req.merchantId || null,
+            });
+            return res.status(503).json({
+                error: 'Store notification inbox is not configured. Please call the shop.',
+            });
+        }
+
+        const { resolveMerchantOutboundIdentity } = require('../utils/merchantOutboundMail');
+        const { isMailConfigured, sendMail } = require('../utils/mailTransporter');
+        const identity = await resolveMerchantOutboundIdentity(req.pool, { preferBookingEmail: true });
+        const storeName = identity.storeName || 'Store';
+
+        const subject = `${storeName} — Digital card lead: ${name}`;
+        const text = [
+            'New lead from the digital business card.',
+            '',
+            `Name: ${name}`,
+            email ? `Email: ${email}` : null,
+            phone ? `Phone: ${phone}` : null,
+            `Interest: ${interestLabel}`,
+            `Source: ${source}`,
+            message ? '' : null,
+            message ? `Message:\n${message}` : null,
+        ]
+            .filter((line) => line != null)
+            .join('\n');
+
+        const escapeHtml = (v) =>
+            String(v)
+                .replace(/&/g, '&amp;')
+                .replace(/</g, '&lt;')
+                .replace(/>/g, '&gt;')
+                .replace(/"/g, '&quot;');
+
+        const html = `
+            <p>New lead from the <strong>digital business card</strong>.</p>
+            <p><strong>Name:</strong> ${escapeHtml(name)}</p>
+            ${email ? `<p><strong>Email:</strong> ${escapeHtml(email)}</p>` : ''}
+            ${phone ? `<p><strong>Phone:</strong> ${escapeHtml(phone)}</p>` : ''}
+            <p><strong>Interest:</strong> ${escapeHtml(interestLabel)}</p>
+            <p><strong>Source:</strong> ${escapeHtml(source)}</p>
+            ${message ? `<hr><p>${escapeHtml(message).replace(/\n/g, '<br>')}</p>` : ''}`;
+
+        if (!isMailConfigured()) {
+            logger.info('Scheduling lead intake (mail not configured)', {
+                name,
+                email: email || null,
+                phone: phone || null,
+                interest: interestLabel,
+                merchantId: req.merchantId || null,
+            });
+            return res.json({
+                success: true,
+                message: 'Thanks — we received your info.',
+                mailed: false,
+            });
+        }
+
+        let anySent = false;
+        for (const to of recipients) {
+            try {
+                const result = await sendMail({
+                    to,
+                    subject,
+                    text,
+                    html,
+                    replyTo: email || undefined,
+                    ...identity.mailFields,
+                    logTag: 'Digital card lead',
+                });
+                if (result?.sent) anySent = true;
+            } catch (mailErr) {
+                logger.error('Digital card lead mail failed', { to, error: mailErr.message });
+            }
+        }
+
+        if (!anySent) {
+            return res.status(503).json({
+                error: 'Could not deliver your info. Please call the shop.',
+            });
+        }
+
+        res.json({ success: true, message: 'Thanks — we received your info.' });
+    } catch (error) {
+        logger.error('Scheduling lead error:', error);
+        res.status(500).json({ error: 'Could not send your info. Please try again.' });
     }
 });
 

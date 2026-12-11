@@ -3035,7 +3035,7 @@ router.put('/scheduling/bookings/:id', ...adminAuth, async (req, res) => {
                 await deleteBookingCalendarEvent(req.pool, before.google_calendar_event_id);
             }
             if (notifyCustomer && !wasCancelled) {
-                void sendStaffCancelledCustomerEmail(emailPayload);
+                void sendStaffCancelledCustomerEmail(emailPayload, { pool: req.pool });
             }
         } else {
             await syncBookingCalendarEvent(req.pool, after);
@@ -3043,7 +3043,8 @@ router.put('/scheduling/bookings/:id', ...adminAuth, async (req, res) => {
                 void sendStaffRescheduledCustomerEmail(
                     emailPayload,
                     beforeSnap.date,
-                    beforeSnap.time
+                    beforeSnap.time,
+                    { pool: req.pool }
                 );
             } else if (
                 notifyCustomer &&
@@ -3051,12 +3052,15 @@ router.put('/scheduling/bookings/:id', ...adminAuth, async (req, res) => {
                 String(nextStatus).toLowerCase() === 'confirmed' &&
                 !timeChanged
             ) {
-                void sendAdminResolutionEmail({
-                    ...emailPayload,
-                    status: nextStatus,
-                    confirmedDate: after?.confirmed_date,
-                    confirmedTime: after?.confirmed_time
-                });
+                void sendAdminResolutionEmail(
+                    {
+                        ...emailPayload,
+                        status: nextStatus,
+                        confirmedDate: after?.confirmed_date,
+                        confirmedTime: after?.confirmed_time
+                    },
+                    { pool: req.pool }
+                );
             }
         }
 
@@ -3181,11 +3185,26 @@ router.put('/settings', ...adminAuth, requirePermission('manager'), settingsVali
             const logoSetting = filteredSettings.find(
                 (s) => s.key_name === 'store_logo_url' || s.key_name === 'pos_store_logo_url'
             );
-            if (nameSetting || logoSetting) {
+            const websiteSetting = filteredSettings.find((s) => s.key_name === 'store_website_url');
+            const primarySetting = filteredSettings.find((s) => s.key_name === 'store_brand_primary');
+            const primaryDarkSetting = filteredSettings.find((s) => s.key_name === 'store_brand_primary_dark');
+            const accentSetting = filteredSettings.find((s) => s.key_name === 'store_brand_accent');
+            if (
+                nameSetting ||
+                logoSetting ||
+                websiteSetting ||
+                primarySetting ||
+                primaryDarkSetting ||
+                accentSetting
+            ) {
                 try {
                     await persistMerchantStoreBranding(req.pool, {
                         storeName: nameSetting ? nameSetting.value : undefined,
                         logoUrl: logoSetting ? logoSetting.value : undefined,
+                        websiteUrl: websiteSetting ? websiteSetting.value : undefined,
+                        primaryColor: primarySetting ? primarySetting.value : undefined,
+                        primaryDarkColor: primaryDarkSetting ? primaryDarkSetting.value : undefined,
+                        accentColor: accentSetting ? accentSetting.value : undefined,
                     });
                 } catch (brandErr) {
                     logger.warn('Branding file sync after settings save:', brandErr.message);

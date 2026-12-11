@@ -31,13 +31,45 @@ async function getMailTransporter() {
     };
 }
 
+function resolveFromHeader(defaultFrom, fromOverride, fromName) {
+    const name = String(fromName || '').trim();
+    if (fromOverride && typeof fromOverride === 'object' && fromOverride.address) {
+        return {
+            name: String(fromOverride.name || name || '').trim() || undefined,
+            address: String(fromOverride.address).trim()
+        };
+    }
+    if (typeof fromOverride === 'string' && fromOverride.trim()) {
+        const address = fromOverride.trim();
+        return name ? { name, address } : address;
+    }
+    if (name) {
+        if (defaultFrom && typeof defaultFrom === 'object' && defaultFrom.address) {
+            return { name, address: defaultFrom.address };
+        }
+        const address = String(defaultFrom || '').trim();
+        if (address) return { name, address };
+    }
+    return defaultFrom;
+}
+
 /**
  * Linode blocks outbound SMTP (25/465/587). Prefer HTTPS relay to SiteGround
  * when MAIL_RELAY_URL is set — SiteGround can still speak Gmail SMTP.
  *
  * @returns {Promise<{ sent: boolean, reason?: string, via?: string }>}
  */
-async function sendMailViaHttpsRelay({ to, subject, html, text, replyTo, logTag, timeoutMs }) {
+async function sendMailViaHttpsRelay({
+    to,
+    subject,
+    html,
+    text,
+    replyTo,
+    fromName,
+    from,
+    logTag,
+    timeoutMs
+}) {
     const url = String(process.env.MAIL_RELAY_URL || '').trim();
     const secret = String(
         process.env.MAIL_RELAY_SECRET || process.env.BO_TAX_OPS_KEY || ''
@@ -45,6 +77,11 @@ async function sendMailViaHttpsRelay({ to, subject, html, text, replyTo, logTag,
     if (!url || !secret) {
         return { sent: false, reason: 'mail_relay_not_configured' };
     }
+
+    const resolvedName =
+        String(fromName || '').trim() ||
+        (from && typeof from === 'object' ? String(from.name || '').trim() : '') ||
+        '';
 
     const cap = Math.max(1000, Math.min(60000, Number(timeoutMs) || 15000));
     const controller = new AbortController();
@@ -61,7 +98,8 @@ async function sendMailViaHttpsRelay({ to, subject, html, text, replyTo, logTag,
                 subject,
                 html,
                 text: text || subject,
-                replyTo: replyTo || undefined
+                replyTo: replyTo || undefined,
+                fromName: resolvedName || undefined
             }),
             signal: controller.signal
         });
@@ -94,7 +132,18 @@ async function sendMailViaHttpsRelay({ to, subject, html, text, replyTo, logTag,
  *
  * @returns {Promise<{ sent: boolean, reason?: string, via?: string }>}
  */
-async function sendMail({ to, subject, html, text, logTag = 'Email', attachments = [], replyTo, timeoutMs }) {
+async function sendMail({
+    to,
+    subject,
+    html,
+    text,
+    logTag = 'Email',
+    attachments = [],
+    replyTo,
+    fromName,
+    from,
+    timeoutMs
+}) {
     if (!isMailConfigured()) {
         logger.warn(
             `${logTag} skipped — mail not configured (set MAIL_RELAY_URL + MAIL_RELAY_SECRET/BO_TAX_OPS_KEY, or SMTP_HOST/USER/PASSWORD)`
@@ -111,6 +160,8 @@ async function sendMail({ to, subject, html, text, logTag = 'Email', attachments
             html,
             text,
             replyTo,
+            fromName,
+            from,
             logTag,
             timeoutMs
         });
@@ -126,11 +177,12 @@ async function sendMail({ to, subject, html, text, logTag = 'Email', attachments
         return { sent: false, reason: 'SMTP not configured' };
     }
 
+    const fromHeader = resolveFromHeader(mail.from, from, fromName);
     const cap = Math.max(1000, Math.min(60000, Number(timeoutMs) || 12000));
     try {
         await Promise.race([
             mail.transporter.sendMail({
-                from: mail.from,
+                from: fromHeader,
                 to,
                 replyTo: replyTo || undefined,
                 subject,

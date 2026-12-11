@@ -143,7 +143,12 @@ function buildAbandonedCartEmail({ program, snapshot, saleItems = [], branding }
 }
 
 async function sendAbandonedCartEmail({ program, snapshot, saleItems, branding, pool }) {
-    const resolvedBranding = branding || (pool ? await resolveStoreBranding(pool) : null);
+    const { resolveMerchantOutboundIdentity } = require('../utils/merchantOutboundMail');
+    const identity = pool ? await resolveMerchantOutboundIdentity(pool) : null;
+    const resolvedBranding =
+        branding ||
+        identity?.branding ||
+        (pool ? await resolveStoreBranding(pool) : null);
     const dbProgram = {
         discount_type: program.discountType || program.discount_type,
         discount_value: program.discountValue ?? program.discount_value,
@@ -164,6 +169,7 @@ async function sendAbandonedCartEmail({ program, snapshot, saleItems, branding, 
         html,
         text,
         logTag: '[abandoned-cart]',
+        ...(identity?.mailFields || {})
     });
 }
 

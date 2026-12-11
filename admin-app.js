@@ -2453,7 +2453,10 @@ class AdminApp {
         root.classList.toggle('is-merchant-brand', !useDefault);
 
         if (useDefault) {
-            if (icon) icon.hidden = false;
+            if (icon) {
+                icon.hidden = false;
+                icon.style.removeProperty('display');
+            }
             if (logo) {
                 logo.hidden = true;
                 logo.removeAttribute('src');
@@ -2463,7 +2466,12 @@ class AdminApp {
             return;
         }
 
-        if (icon) icon.hidden = true;
+        // Hide default FA storefront icon entirely when a merchant logo is shown.
+        // Note: FA `.fas { display:inline-block }` overrides HTML [hidden] alone — CSS + display:none.
+        if (icon) {
+            icon.hidden = true;
+            icon.style.display = 'none';
+        }
         if (logo) {
             logo.hidden = false;
             logo.src = logoUrl;
@@ -2471,7 +2479,10 @@ class AdminApp {
             logo.onerror = () => {
                 logo.hidden = true;
                 logo.onerror = null;
-                if (icon) icon.hidden = false;
+                if (icon) {
+                    icon.hidden = false;
+                    icon.style.removeProperty('display');
+                }
                 root.classList.remove('is-merchant-brand');
                 root.dataset.defaultBrand = '1';
                 nameEl.textContent = 'Business One Admin';
@@ -3596,6 +3607,10 @@ class AdminApp {
         return {
             store_name: 'Store display name',
             store_logo_url: 'Store logo URL for admin chrome and storefront',
+            store_website_url: 'Public customer website origin for email logos and links',
+            store_brand_primary: 'Store brand primary color for emails (hex)',
+            store_brand_primary_dark: 'Store brand primary dark / gradient end color (hex)',
+            store_brand_accent: 'Store brand accent color (hex)',
             store_phone: 'Primary store phone number',
             store_email: 'Primary store contact email',
             store_address_line1: 'Store street address line 1',
@@ -3612,6 +3627,7 @@ class AdminApp {
             store_hours_sunday: 'Operating hours for Sunday (derived display)',
             pos_shop_hours: 'POS / shop structured hours (synced from store hours schedule)',
             store_holiday_schedule: 'Structured holiday schedule for closures/special hours',
+            scheduling_notify_email: 'Store booking notify inbox and the From/Reply-To customers see on booking emails (with store name). Falls back to store email when blank.',
         };
     }
 
@@ -7297,6 +7313,13 @@ class AdminApp {
         const taxPct = Number(form.querySelector('[name="tax_rate"]')?.value);
         if (!Number.isFinite(taxPct) || taxPct < 0 || taxPct > 100) {
             this.showToast('Sales tax rate must be between 0 and 100 percent', 'error');
+            return;
+        }
+        const notifyEmail = String(
+            form.querySelector('[name="scheduling_notify_email"]')?.value || ''
+        ).trim();
+        if (notifyEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(notifyEmail)) {
+            this.showToast('Booking confirmation email must be a valid email address', 'error');
             return;
         }
 

@@ -47,6 +47,7 @@
 .fa-boxes::before { content: "\f468"; }
 .fa-bullhorn::before { content: "\f0a1"; }
 .fa-calendar::before { content: "\f133"; }
+.fa-calendar-check::before { content: "\f274"; }
 .fa-cash-register::before { content: "\f788"; }
 .fa-chart-bar::before { content: "\f080"; }
 .fa-chart-line::before { content: "\f201"; }

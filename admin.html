@@ -4,7 +4,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <meta name="admin-chrome-brand" content="local-api-3011-2">
+    <meta name="admin-chrome-brand" content="merchant-logo-hide-fa-20261117">
     <title>Business One Merchant Portal</title>
     <meta name="business-one-api-origin" content="">
     <meta name="business-one-pos-register-url" content="https://pos.businessonecomprehensive.com/">
@@ -20,7 +20,7 @@
         rel="stylesheet">
 
     <!-- Font Awesome (local admin subset — replaces render-blocking CDN all.min.css) -->
-    <link rel="stylesheet" href="css/font-awesome-admin-subset.css?v=admin-fa-reports-v4-20261021">
+    <link rel="stylesheet" href="css/font-awesome-admin-subset.css?v=admin-schedule-icon-20261116c">
 
     <!-- Browser Compatibility -->
     <link rel="stylesheet" href="css/browser-compatibility.css">
@@ -157,6 +157,12 @@
             font-size: 2rem;
             color: var(--accent-gold);
             flex-shrink: 0;
+        }
+
+        /* FA .fas { display:inline-block } beats the HTML [hidden] UA rule — hide explicitly. */
+        .sidebar-logo i[hidden],
+        .sidebar-logo.is-merchant-brand > i {
+            display: none !important;
         }
 
         .sidebar-logo-img {
@@ -7172,7 +7178,30 @@
                                     <span style="font-size:0.85rem;color:var(--gray-600);">Preview</span>
                                     <img id="store-info-store-logo-preview-img" alt="" style="display:block;margin-top:0.35rem;max-width:64px;max-height:64px;object-fit:contain;border:1px solid var(--gray-200);border-radius:6px;padding:2px;background:var(--gray-50);">
                                 </div>
-                                <p class="form-help" style="margin-top:0.35rem;">Square or compact mark preferred. Upload an image or paste a URL. Used in the admin sidebar with your store name (replaces the default Business One Admin chrome).</p>
+                                <p class="form-help" style="margin-top:0.35rem;">Square or compact mark preferred. Upload an image or paste a URL. Used in the admin sidebar with your store name (replaces the default Business One Admin chrome). Booking/order emails need an absolute https URL (your website or an uploaded file).</p>
+                            </div>
+                            <div class="form-group">
+                                <label for="store-info-store-website-url">Customer website URL</label>
+                                <input class="form-input" id="store-info-store-website-url" name="store_website_url" type="url" maxlength="500" placeholder="https://yourstore.com" autocomplete="url" spellcheck="false">
+                                <p class="form-help" style="margin-top:0.35rem;">Public site origin used for email logo links and “Visit our website”. Example: https://vanguardrainbowsalesandservice.com</p>
+                            </div>
+                            <div class="form-group">
+                                <label>Email brand colors</label>
+                                <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:0.75rem;margin-top:0.35rem;">
+                                    <div>
+                                        <label for="store-info-brand-primary" style="font-size:0.85rem;color:var(--gray-600);">Primary</label>
+                                        <input class="form-input" id="store-info-brand-primary" name="store_brand_primary" type="text" maxlength="7" placeholder="#07586e" pattern="#[0-9A-Fa-f]{6}" autocomplete="off" spellcheck="false">
+                                    </div>
+                                    <div>
+                                        <label for="store-info-brand-primary-dark" style="font-size:0.85rem;color:var(--gray-600);">Primary dark</label>
+                                        <input class="form-input" id="store-info-brand-primary-dark" name="store_brand_primary_dark" type="text" maxlength="7" placeholder="#0c86a6" pattern="#[0-9A-Fa-f]{6}" autocomplete="off" spellcheck="false">
+                                    </div>
+                                    <div>
+                                        <label for="store-info-brand-accent" style="font-size:0.85rem;color:var(--gray-600);">Accent</label>
+                                        <input class="form-input" id="store-info-brand-accent" name="store_brand_accent" type="text" maxlength="7" placeholder="#5ad8ee" pattern="#[0-9A-Fa-f]{6}" autocomplete="off" spellcheck="false">
+                                    </div>
+                                </div>
+                                <p class="form-help" style="margin-top:0.35rem;">Banner and button colors in booking/order emails. Leave blank for a neutral slate (not Business One orange).</p>
                             </div>
                             <div class="form-group">
                                 <label for="store-info-store-phone">Phone</label>
@@ -7240,6 +7269,15 @@
                                 <input type="hidden" name="store_hours_sunday" id="store-info-hours-sunday" value="">
                                 <input type="hidden" name="pos_shop_hours" id="store-pos-shop-hours" value="">
                                 <p id="store-hours-summary-preview" style="margin:0.65rem 0 0;color:var(--gray-600);font-size:0.88rem;"></p>
+                            </div>
+                            <div class="form-group" style="margin-top:0.85rem;padding:0.85rem 1rem;background:var(--gray-50, #f8fafc);border-radius:8px;border:1px solid var(--gray-200);">
+                                <h4 style="margin:0 0 0.35rem 0;">Booking / Schedule</h4>
+                                <label for="store-info-scheduling-notify-email">Booking confirmation email</label>
+                                <input class="form-input" id="store-info-scheduling-notify-email" name="scheduling_notify_email" type="email" maxlength="255" placeholder="bookings@yourstore.com" autocomplete="email">
+                                <p class="form-help" style="margin-top:0.35rem;">
+                                    Used as this store’s booking notify inbox <strong>and</strong> the address customers see as From / Reply-To on booking confirmations (with your store name).
+                                    Leave blank to notify active store admins (admin / manager / assistant manager) and fall back to Store email for customer-facing sender — never the developer account.
+                                </p>
                             </div>
                     </div>
                 </div>
@@ -8405,7 +8443,7 @@
     <script src="js/password-toggle.js?v=4"></script>
     <script src="js/admin-table-sort.js?v=sortable-inp-20260914a"></script>
     <script src="js/admin-shop-workflows.js?v=mss-chip-20261116"></script>
-    <script src="admin-app.js?v=store-hours-copy-20261116"></script>
+    <script src="admin-app.js?v=merchant-logo-hide-fa-20261117"></script>
     <script src="js/shop-calendar-widget.js?v=1"></script>
     <script src="admin-scheduling-calendar.js"></script>
     <script src="admin-shop-calendar.js?v=1"></script>

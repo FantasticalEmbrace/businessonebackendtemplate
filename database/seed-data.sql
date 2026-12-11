@@ -74,7 +74,8 @@ INSERT INTO settings (key_name, value, description, type) VALUES
 ('currency', 'USD', 'Default currency', 'string'),
 ('scheduling_service_enabled', 'true', 'Enable Scheduling service bookings', 'boolean'),
 ('scheduling_service_price', '75.00', 'Price for Scheduling service', 'number'),
-('scheduling_service_description', 'Electro Dermal Stress Analysis - A non-invasive health assessment technique', 'Scheduling service description', 'string');
+('scheduling_service_description', 'Electro Dermal Stress Analysis - A non-invasive health assessment technique', 'Scheduling service description', 'string'),
+('scheduling_notify_email', '', 'Email that receives store booking confirmation and cancel/reschedule notifications', 'string');
 
 -- Insert default admin user (password should be changed immediately)
 INSERT INTO admin_users (email, password_hash, first_name, last_name, role) VALUES

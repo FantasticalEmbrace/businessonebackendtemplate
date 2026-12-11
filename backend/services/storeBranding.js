@@ -13,10 +13,19 @@ const BRANDING_KEYS = Object.freeze([
     'store_email',
     'store_logo_url',
     'pos_store_logo_url',
+    'store_website_url',
     'store_brand_primary',
     'store_brand_primary_dark',
     'store_brand_accent',
 ]);
+
+/** Neutral merchant email chrome — never Business One orange. */
+const MERCHANT_NEUTRAL_PALETTE = Object.freeze({
+    primary: '#1f2937',
+    primaryDark: '#111827',
+    accent: '#4b5563',
+    lightGreen: '#f3f4f6',
+});
 
 const DEFAULT_CHROME_NAME = 'Business One Admin';
 const BRANDING_JSON_PATH = path.join(__dirname, '..', '..', 'data', 'branding.json');
@@ -109,13 +118,39 @@ async function isPrincipalStore(pool) {
     }
 }
 
-function defaultPalette(_isPrincipal) {
-    return {
-        primary: String(boBrandDefaults.PRIMARY).toLowerCase(),
-        primaryDark: String(boBrandDefaults.PRIMARY_DARK).toLowerCase(),
-        accent: String(boBrandDefaults.ACCENT).toLowerCase(),
-        lightGreen: String(boBrandDefaults.LIGHT_BG).toLowerCase(),
-    };
+function defaultPalette(useBusinessOnePalette) {
+    if (useBusinessOnePalette) {
+        return {
+            primary: String(boBrandDefaults.PRIMARY).toLowerCase(),
+            primaryDark: String(boBrandDefaults.PRIMARY_DARK).toLowerCase(),
+            accent: String(boBrandDefaults.ACCENT).toLowerCase(),
+            lightGreen: String(boBrandDefaults.LIGHT_BG).toLowerCase(),
+        };
+    }
+    return { ...MERCHANT_NEUTRAL_PALETTE };
+}
+
+async function loadWebsiteOriginForStore(pool, storeName) {
+    if (!pool) return '';
+    const name = String(storeName || '').trim();
+    try {
+        if (name && !isPlatformDefaultName(name)) {
+            const [rows] = await pool.execute(
+                `SELECT website_origin FROM platform_merchants
+                 WHERE status = 'active'
+                   AND website_origin IS NOT NULL AND TRIM(website_origin) <> ''
+                   AND (business_name = ? OR business_name LIKE CONCAT('%', ?, '%'))
+                 ORDER BY updated_at DESC
+                 LIMIT 1`,
+                [name, name]
+            );
+            const origin = rows && rows[0] && rows[0].website_origin;
+            if (origin) return String(origin).trim().replace(/\/+$/, '');
+        }
+    } catch {
+        /* optional table / column */
+    }
+    return '';
 }
 
 async function loadBrandingSettingsMap(pool) {
@@ -147,12 +182,19 @@ async function upsertSetting(pool, keyName, value, description, type = 'string')
 }
 
 /**
- * Persist merchant name/logo for admin chrome, POS, and emails.
+ * Persist merchant name/logo/colors for admin chrome, POS, and emails.
  * Called from signup/onboarding and when admins save store branding.
  */
-async function persistMerchantStoreBranding(pool, { storeName, logoUrl } = {}) {
+async function persistMerchantStoreBranding(
+    pool,
+    { storeName, logoUrl, websiteUrl, primaryColor, primaryDarkColor, accentColor } = {}
+) {
     const name = storeName != null ? String(storeName).trim().slice(0, 200) : null;
     const logo = logoUrl != null ? String(logoUrl).trim().slice(0, 500) : null;
+    const website = websiteUrl != null ? String(websiteUrl).trim().slice(0, 500).replace(/\/+$/, '') : null;
+    const primary = primaryColor != null ? normalizeHex(primaryColor, '') : null;
+    const primaryDark = primaryDarkColor != null ? normalizeHex(primaryDarkColor, '') : null;
+    const accent = accentColor != null ? normalizeHex(accentColor, '') : null;
 
     if (pool && name) {
         await upsertSetting(pool, 'store_name', name, 'Store display name', 'string');
@@ -160,6 +202,30 @@ async function persistMerchantStoreBranding(pool, { storeName, logoUrl } = {}) {
     if (pool && logo != null) {
         await upsertSetting(pool, 'store_logo_url', logo, 'Store logo URL for admin chrome and storefront', 'string');
         await upsertSetting(pool, 'pos_store_logo_url', logo, 'Optional store logo URL for POS customer display', 'string');
+    }
+    if (pool && website != null) {
+        await upsertSetting(
+            pool,
+            'store_website_url',
+            website,
+            'Public customer website origin (absolute https) for email logos and links',
+            'string'
+        );
+    }
+    if (pool && primary) {
+        await upsertSetting(pool, 'store_brand_primary', primary, 'Store brand primary color for emails and chrome', 'string');
+    }
+    if (pool && primaryDark) {
+        await upsertSetting(
+            pool,
+            'store_brand_primary_dark',
+            primaryDark,
+            'Store brand primary dark / gradient end color',
+            'string'
+        );
+    }
+    if (pool && accent) {
+        await upsertSetting(pool, 'store_brand_accent', accent, 'Store brand accent color', 'string');
     }
 
     const filePatch = {};
@@ -173,7 +239,7 @@ async function persistMerchantStoreBranding(pool, { storeName, logoUrl } = {}) {
         }
     }
 
-    return { storeName: name, logoUrl: logo };
+    return { storeName: name, logoUrl: logo, websiteUrl: website, primaryColor: primary, primaryDarkColor: primaryDark, accentColor: accent };
 }
 
 /**
@@ -223,11 +289,11 @@ async function resolveAdminChromeBranding(pool) {
 
 /**
  * Resolve storefront branding for emails and public marketing surfaces.
- * Principal and Business One ecommerce merchants use the Business One palette unless they set store_brand_* in settings.
+ * Business One / principal installs keep the BO orange palette.
+ * Other merchants use their store_brand_* settings, else a neutral slate — never BO orange.
  */
 async function resolveStoreBranding(pool) {
     const principal = await isPrincipalStore(pool);
-    const palette = defaultPalette(principal);
     const { storeName, storeLogoUrl: posLogo } = await loadPosStoreConfig(pool);
     const map = await loadBrandingSettingsMap(pool);
     const fileBrand = readFileBranding() || {};
@@ -238,22 +304,40 @@ async function resolveStoreBranding(pool) {
         String(fileBrand.storeName || '').trim() ||
         process.env.STORE_NAME ||
         process.env.POS_STORE_NAME ||
-        'Business One';
-    const logoUrl =
+        'Store';
+    // Dedicated merchant DBs often still have a "default" billing account, so do not
+    // treat isPrincipalStore as permission to force Business One orange. Only the
+    // platform store name (or missing custom brand keys) may use the BO palette.
+    const useBusinessOnePalette = isPlatformDefaultName(name);
+    const palette = defaultPalette(useBusinessOnePalette);
+
+    let logoUrl =
         pickSetting(map, 'store_logo_url') ||
         pickSetting(map, 'pos_store_logo_url') ||
         posLogo ||
         String(fileBrand.logoUrl || '').trim() ||
-        '/images/logo.png';
+        '';
+    if (!logoUrl && useBusinessOnePalette) {
+        logoUrl = '/images/logo.png';
+    } else if (logoUrl && isPlatformDefaultLogo(logoUrl) && !useBusinessOnePalette) {
+        // Don't ship Business One /images/logo.png into merchant customer emails.
+        logoUrl = '';
+    }
+
     const phone =
         pickSetting(map, 'store_phone') ||
         process.env.STORE_PHONE ||
-        '(850) 290-2084';
+        (useBusinessOnePalette ? '(850) 290-2084' : '');
     const email =
         pickSetting(map, 'store_email') ||
         process.env.STORE_EMAIL ||
         process.env.SMTP_USER ||
-        'info@businessonecomprehensive.com';
+        (useBusinessOnePalette ? 'info@businessonecomprehensive.com' : '');
+
+    const websiteUrl =
+        pickSetting(map, 'store_website_url').replace(/\/+$/, '') ||
+        (await loadWebsiteOriginForStore(pool, name)) ||
+        '';
 
     const primary = normalizeHex(pickSetting(map, 'store_brand_primary'), palette.primary);
     const primaryDark = normalizeHex(pickSetting(map, 'store_brand_primary_dark'), palette.primaryDark);
@@ -264,8 +348,15 @@ async function resolveStoreBranding(pool) {
         storePhone: phone,
         storeEmail: email,
         logoUrl,
+        websiteUrl,
         isPrincipalStore: principal,
-        brandSource: principal ? 'principal' : 'business_one_ecommerce',
+        brandSource: useBusinessOnePalette
+            ? principal
+                ? 'principal'
+                : 'business_one'
+            : pickSetting(map, 'store_brand_primary')
+              ? 'store_settings'
+              : 'merchant_neutral',
         colors: {
             primary,
             primaryDark,
@@ -284,6 +375,7 @@ function brandingForPublicApi(branding) {
     return {
         storeName: branding.storeName,
         logoUrl: branding.logoUrl || null,
+        websiteUrl: branding.websiteUrl || null,
         colors: branding.colors,
         storePhone: branding.storePhone || null,
         storeEmail: branding.storeEmail || null,
@@ -295,6 +387,7 @@ function brandingForPublicApi(branding) {
 module.exports = {
     BRANDING_KEYS,
     DEFAULT_CHROME_NAME,
+    MERCHANT_NEUTRAL_PALETTE,
     resolveStoreBranding,
     resolveAdminChromeBranding,
     persistMerchantStoreBranding,

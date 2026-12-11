@@ -1983,7 +1983,16 @@ async function sendCustomerPortalLink(pool, { jobId, channel, phone, email, port
         const subject = `${storeName} — service update for ${ro}`;
         const text = `Hi${job?.customerName ? ` ${job.customerName}` : ''},\n\nTrack your service status here:\n${url}\n\n— ${storeName}`;
         const html = `<p>Hi${job?.customerName ? ` ${job.customerName}` : ''},</p><p>Track your service status here:</p><p><a href="${url}">${url}</a></p><p>— ${storeName}</p>`;
-        await sendMail({ to: targetEmail, subject, text, html });
+        const { resolveMerchantOutboundIdentity } = require('../utils/merchantOutboundMail');
+        const identity = pool ? await resolveMerchantOutboundIdentity(pool) : null;
+        await sendMail({
+            to: targetEmail,
+            subject,
+            text,
+            html,
+            logTag: 'Shop portal link email',
+            ...(identity?.mailFields || { fromName: storeName })
+        });
         return { sent: true, channel: 'email', portalUrl: url };
     }
 
@@ -2032,11 +2041,15 @@ async function sendReviewRequest(pool, { jobId, channel, phone, email, reviewUrl
         if (!isSmtpConfigured()) {
             return { sent: false, channel: 'email', reason: 'smtp_not_configured', reviewUrl: url };
         }
+        const { resolveMerchantOutboundIdentity } = require('../utils/merchantOutboundMail');
+        const identity = pool ? await resolveMerchantOutboundIdentity(pool) : null;
         await sendMail({
             to: targetEmail,
             subject: `${storeName} — how was your visit?`,
             text: `Thanks for choosing ${storeName}. Leave a review: ${url}`,
-            html: `<p>Thanks for choosing ${storeName}.</p><p><a href="${url}">Leave a review</a></p>`
+            html: `<p>Thanks for choosing ${storeName}.</p><p><a href="${url}">Leave a review</a></p>`,
+            logTag: 'Shop review request email',
+            ...(identity?.mailFields || { fromName: storeName })
         });
         return { sent: true, channel: 'email', reviewUrl: url };
     }

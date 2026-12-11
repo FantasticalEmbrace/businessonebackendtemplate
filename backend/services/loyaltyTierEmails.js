@@ -8,6 +8,16 @@ const { sendMail } = require('../utils/mailTransporter');
 
 const { resolveStoreBranding } = require('./storeBranding');
 
+const { resolveMerchantOutboundIdentity } = require('../utils/merchantOutboundMail');
+
+async function sendCustomerMail(pool, fields) {
+    const identity = pool ? await resolveMerchantOutboundIdentity(pool) : null;
+    return sendMail({
+        ...fields,
+        ...(identity?.mailFields || {})
+    });
+}
+
 const { getProgramSettings, listTiers, getTierByKey, DEFAULT_TIERS, rowToTier } = require('./loyaltyTierProgram');
 
 const {
@@ -208,7 +218,7 @@ async function sendTierPromotionEmail(pool, userId, { fromTier, toTier, user, sk
         branding,
     });
 
-    const mailResult = await sendMail({ to: resolvedUser.email, subject, html });
+    const mailResult = await sendCustomerMail(pool, { to: resolvedUser.email, subject, html, logTag: 'Loyalty tier promotion' });
     if (mailResult && mailResult.sent === false) {
         return { sent: false, reason: mailResult.reason || 'send_failed' };
     }
@@ -364,7 +374,7 @@ async function sendNearTierEmail(pool, user, metrics, nextTierRow, progress, set
 
     });
 
-    await sendMail({ to: user.email, subject, html });
+    await sendCustomerMail(pool, { to: user.email, subject, html, logTag: 'Loyalty near-tier email' });
 
     await recordEmailSend(pool, {
 
@@ -420,7 +430,7 @@ async function sendWinbackEmail(pool, user, settings) {
 
     });
 
-    await sendMail({ to: user.email, subject, html });
+    await sendCustomerMail(pool, { to: user.email, subject, html, logTag: 'Loyalty winback email' });
 
     await recordEmailSend(pool, {
 
@@ -468,7 +478,12 @@ async function sendManualEmail(pool, userId, { subject, message }) {
 
     });
 
-    await sendMail({ to: user.email, subject: finalSubject, html });
+    await sendCustomerMail(pool, {
+        to: user.email,
+        subject: finalSubject,
+        html,
+        logTag: 'Loyalty manual email'
+    });
 
     await recordEmailSend(pool, {
 
@@ -1950,7 +1965,7 @@ async function sendProgramIntroEmail(pool, userId, { dryRun = false } = {}) {
 
 
 
-    await sendMail({
+    await sendCustomerMail(pool, {
 
         to: user.email,
 
@@ -1959,6 +1974,8 @@ async function sendProgramIntroEmail(pool, userId, { dryRun = false } = {}) {
         html: payload.html,
 
         text: payload.text,
+
+        logTag: 'Loyalty program intro'
 
     });
 
@@ -2239,11 +2256,12 @@ async function sendLoyaltyRateCorrectionEmail(pool, userId, { dryRun = false } =
         };
     }
 
-    await sendMail({
+    await sendCustomerMail(pool, {
         to: user.email,
         subject: payload.subject,
         html: payload.html,
         text: payload.text,
+        logTag: 'Loyalty rate correction'
     });
 
     await recordEmailSend(pool, {

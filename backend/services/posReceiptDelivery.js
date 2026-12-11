@@ -23,7 +23,7 @@ function normalizeUsSms(raw) {
     return normalizeUsE164(raw);
 }
 
-async function sendReceiptEmail({ to, storeName, orderNumber, html, text }) {
+async function sendReceiptEmail({ to, storeName, orderNumber, html, text, pool = null }) {
     const email = normalizeEmail(to);
     if (!email) {
         const err = new Error('Enter a valid email address.');
@@ -35,7 +35,10 @@ async function sendReceiptEmail({ to, storeName, orderNumber, html, text }) {
         err.code = 'SMTP_NOT_CONFIGURED';
         throw err;
     }
-    const store = String(storeName || 'the store').trim() || 'the store';
+    const { resolveMerchantOutboundIdentity } = require('../utils/merchantOutboundMail');
+    const identity = pool ? await resolveMerchantOutboundIdentity(pool) : null;
+    const store =
+        String(identity?.storeName || storeName || 'the store').trim() || 'the store';
     const order = String(orderNumber || '').trim();
     const subject = order ? `Your receipt from ${store} (${order})` : `Your receipt from ${store}`;
     const result = await sendMail({
@@ -43,7 +46,8 @@ async function sendReceiptEmail({ to, storeName, orderNumber, html, text }) {
         subject,
         html: String(html || '').slice(0, 200000) || `<pre>${String(text || '').slice(0, 20000)}</pre>`,
         text: String(text || subject).slice(0, 20000),
-        logTag: 'POS receipt email'
+        logTag: 'POS receipt email',
+        ...(identity?.mailFields || { fromName: store })
     });
     if (!result.sent) {
         const err = new Error('Email is not configured on this store (SMTP).');

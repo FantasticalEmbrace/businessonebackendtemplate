@@ -206,7 +206,8 @@ async function sendGiftCardRecipientEmail({
     code,
     pin,
     resetToken,
-    isNewAccount
+    isNewAccount,
+    pool = null
 }) {
     const from = String(senderName || '').trim() || 'Someone special';
     const isDigital = cardType === 'digital';
@@ -238,11 +239,19 @@ async function sendGiftCardRecipientEmail({
     });
 
     try {
+        let mailFields = {};
+        try {
+            if (pool) {
+                const { resolveMerchantOutboundIdentity } = require('../utils/merchantOutboundMail');
+                mailFields = (await resolveMerchantOutboundIdentity(pool)).mailFields || {};
+            }
+        } catch (_) { /* keep platform From only if identity fails */ }
         const result = await sendMail({
             to,
             subject,
             html,
-            logTag: 'Gift card recipient email'
+            logTag: 'Gift card recipient email',
+            ...mailFields
         });
         if (!result.sent) {
             logger.info('Gift card recipient email (SMTP not configured):', { to, code: isDigital ? code : '(physical)' });
@@ -254,7 +263,7 @@ async function sendGiftCardRecipientEmail({
     }
 }
 
-async function sendGiftCardPurchaserConfirmation({ to, purchaserName, lines }) {
+async function sendGiftCardPurchaserConfirmation({ to, purchaserName, lines, pool = null }) {
     const first = escapeHtml(String(purchaserName || '').trim() || 'there');
     const list = (lines || [])
         .map(
@@ -279,11 +288,19 @@ async function sendGiftCardPurchaserConfirmation({ to, purchaserName, lines }) {
     });
 
     try {
+        let mailFields = {};
+        try {
+            if (pool) {
+                const { resolveMerchantOutboundIdentity } = require('../utils/merchantOutboundMail');
+                mailFields = (await resolveMerchantOutboundIdentity(pool)).mailFields || {};
+            }
+        } catch (_) { /* non-fatal */ }
         await sendMail({
             to,
             subject: 'Gift card order confirmation',
             html,
-            logTag: 'Gift card purchaser email'
+            logTag: 'Gift card purchaser email',
+            ...mailFields
         });
     } catch (err) {
         logger.error('Gift card purchaser email failed:', err);

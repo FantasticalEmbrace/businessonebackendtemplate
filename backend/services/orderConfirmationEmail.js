@@ -3,6 +3,12 @@
 const logger = require('../utils/logger');
 const { getStorefrontPublicBaseUrl } = require('../utils/storefrontUrl');
 const { resolveTrackingInfo } = require('../utils/trackingUrl');
+const { sendMail, isMailConfigured } = require('../utils/mailTransporter');
+const {
+    resolveMerchantOutboundIdentity,
+    wrapMerchantCustomerEmail,
+    merchantCtaButton
+} = require('../utils/merchantOutboundMail');
 
 function formatMoney(amount) {
     const n = Number(amount);
@@ -15,24 +21,6 @@ function escapeHtml(text) {
         .replace(/</g, '&lt;')
         .replace(/>/g, '&gt;')
         .replace(/"/g, '&quot;');
-}
-
-async function getMailTransporter() {
-    const smtpHost = String(process.env.SMTP_HOST || process.env.EMAIL_HOST || '').trim();
-    const smtpUser = String(process.env.SMTP_USER || process.env.EMAIL_USER || '').trim();
-    const smtpPass = String(process.env.SMTP_PASSWORD || process.env.EMAIL_PASS || '').trim();
-    const smtpPort = Number(process.env.SMTP_PORT || process.env.EMAIL_PORT || 587) || 587;
-    if (!smtpHost || !smtpUser) return null;
-    const nodemailer = require('nodemailer');
-    return {
-        transporter: nodemailer.createTransport({
-            host: smtpHost,
-            port: smtpPort,
-            secure: smtpPort === 465,
-            auth: { user: smtpUser, pass: smtpPass }
-        }),
-        from: String(process.env.SMTP_FROM || process.env.EMAIL_FROM || smtpUser).trim()
-    };
 }
 
 /**
@@ -79,13 +67,18 @@ async function sendOrderConfirmationEmail(pool, orderId) {
         if (e.code !== 'ER_NO_SUCH_TABLE') throw e;
     }
 
+    const identity = await resolveMerchantOutboundIdentity(pool);
+    const branding = identity.branding;
+    const storeName = identity.storeName;
+    const colors = branding.colors || {};
+
     const { formatTenderLines } = require('../utils/paymentTenderLines');
     const tenderLines = formatTenderLines(paymentTenders);
     const paymentBlock = tenderLines.length
-        ? `<div style="margin:16px 0;padding:12px 16px;background:#f9fafb;border-radius:8px;border:1px solid #e5e7eb;">
+        ? `<div style="margin:16px 0;padding:12px 16px;background:#f9fafb;border-radius:8px;border:1px solid ${colors.border || '#e5e7eb'};">
             <strong style="display:block;margin-bottom:6px;">Payment</strong>
             ${tenderLines.map((line) => `<div style="font-size:14px;">${escapeHtml(line)}</div>`).join('')}
-            ${order.promo_code ? `<div style="font-size:13px;margin-top:6px;color:#6b7280;">Promo: ${escapeHtml(order.promo_code)}</div>` : ''}
+            ${order.promo_code ? `<div style="font-size:13px;margin-top:6px;color:${colors.textMuted || '#6b7280'};">Promo: ${escapeHtml(order.promo_code)}</div>` : ''}
             ${Number(order.discount_amount) > 0 ? `<div style="font-size:13px;color:#166534;">Discount: −${formatMoney(order.discount_amount)}</div>` : ''}
            </div>`
         : `${Number(order.discount_amount) > 0 || order.promo_code
@@ -103,45 +96,49 @@ async function sendOrderConfirmationEmail(pool, orderId) {
     const itemRows = items
         .map(
             (line) =>
-                `<tr><td style="padding:6px 0;border-bottom:1px solid #e5e7eb;">${escapeHtml(line.product_name)}</td>` +
-                `<td style="padding:6px 8px;border-bottom:1px solid #e5e7eb;text-align:center;">${line.quantity}</td>` +
-                `<td style="padding:6px 0;border-bottom:1px solid #e5e7eb;text-align:right;">${formatMoney(line.total)}</td></tr>`
+                `<tr><td style="padding:6px 0;border-bottom:1px solid ${colors.border || '#e5e7eb'};">${escapeHtml(line.product_name)}</td>` +
+                `<td style="padding:6px 8px;border-bottom:1px solid ${colors.border || '#e5e7eb'};text-align:center;">${line.quantity}</td>` +
+                `<td style="padding:6px 0;border-bottom:1px solid ${colors.border || '#e5e7eb'};text-align:right;">${formatMoney(line.total)}</td></tr>`
         )
         .join('');
 
     const trackingBlock = tracking && trackingUrl
-        ? `<p style="margin:16px 0;padding:12px 16px;background:#f0fdf4;border-radius:8px;border:1px solid #bbf7d0;">
+        ? `<p style="margin:16px 0;padding:12px 16px;background:${colors.lightGreen || '#f0fdf4'};border-radius:8px;border:1px solid #bbf7d0;">
             <strong>Tracking:</strong>
-            <a href="${escapeHtml(trackingUrl)}" style="color:#ff9b1f;font-weight:600;text-decoration:none;">${escapeHtml(tracking)}</a><br>
-            <a href="${escapeHtml(trackingUrl)}" style="display:inline-block;margin-top:10px;padding:10px 18px;background:#ff9b1f;color:#fff;text-decoration:none;border-radius:6px;font-weight:600;">Track your shipment</a>
+            <a href="${escapeHtml(trackingUrl)}" style="color:${colors.primary || '#ff9b1f'};font-weight:600;text-decoration:none;">${escapeHtml(tracking)}</a><br>
+            <a href="${escapeHtml(trackingUrl)}" style="display:inline-block;margin-top:10px;padding:10px 18px;background:${colors.primary || '#ff9b1f'};color:#fff;text-decoration:none;border-radius:6px;font-weight:600;">Track your shipment</a>
            </p>`
         : '';
 
-    const html = `
-        <div style="font-family:Inter,system-ui,sans-serif;color:#111827;max-width:560px;">
-            <h2 style="color:#ff9b1f;margin:0 0 8px;">Thank you for your order!</h2>
-            <p>Hello ${escapeHtml(first)},</p>
-            <p>We have received your payment and are preparing your order for shipment.</p>
-            <p><strong>Order number:</strong> ${escapeHtml(orderNumber)}<br>
-               <strong>Order total:</strong> ${formatMoney(order.total_amount)}</p>
-            ${paymentBlock}
-            ${trackingBlock}
-            <table style="width:100%;border-collapse:collapse;margin:16px 0;font-size:14px;">
-                <thead>
-                    <tr style="border-bottom:2px solid #d1d5db;">
-                        <th style="text-align:left;padding:6px 0;">Item</th>
-                        <th style="text-align:center;padding:6px 8px;">Qty</th>
-                        <th style="text-align:right;padding:6px 0;">Total</th>
-                    </tr>
-                </thead>
-                <tbody>${itemRows || '<tr><td colspan="3">Your order items</td></tr>'}</tbody>
-            </table>
-            <p><a href="${escapeHtml(confirmUrl)}" style="background:#ff9b1f;color:#fff;padding:10px 20px;text-decoration:none;border-radius:5px;display:inline-block;">View order confirmation</a></p>
-            <p style="font-size:13px;color:#6b7280;">Questions? Call us at (706) 861-9454 or reply to this email.</p>
-        </div>`;
+    const bodyHtml = `
+        <p>Hello ${escapeHtml(first)},</p>
+        <p>We have received your payment and are preparing your order for shipment.</p>
+        <p><strong>Order number:</strong> ${escapeHtml(orderNumber)}<br>
+           <strong>Order total:</strong> ${formatMoney(order.total_amount)}</p>
+        ${paymentBlock}
+        ${trackingBlock}
+        <table style="width:100%;border-collapse:collapse;margin:16px 0;font-size:14px;">
+            <thead>
+                <tr style="border-bottom:2px solid ${colors.border || '#d1d5db'};">
+                    <th style="text-align:left;padding:6px 0;">Item</th>
+                    <th style="text-align:center;padding:6px 8px;">Qty</th>
+                    <th style="text-align:right;padding:6px 0;">Total</th>
+                </tr>
+            </thead>
+            <tbody>${itemRows || '<tr><td colspan="3">Your order items</td></tr>'}</tbody>
+        </table>
+        <p style="margin:24px 0 8px;">${merchantCtaButton(confirmUrl, 'View order confirmation', branding)}</p>
+        <p style="font-size:13px;color:${colors.textMuted || '#6b7280'};">Questions?${branding.storePhone ? ` Call ${escapeHtml(branding.storePhone)}` : ''} or reply to this email.</p>`;
+
+    const html = wrapMerchantCustomerEmail({
+        branding,
+        headline: 'Thank you for your order!',
+        preheader: `Order ${orderNumber} confirmed`,
+        bodyHtml
+    });
 
     const text = [
-        `Thank you for your order, ${first}!`,
+        `Thank you for your order from ${storeName}, ${first}!`,
         `Order number: ${orderNumber}`,
         `Total: ${formatMoney(order.total_amount)}`,
         ...tenderLines,
@@ -153,31 +150,42 @@ async function sendOrderConfirmationEmail(pool, orderId) {
         .join('\n');
 
     try {
-        const mail = await getMailTransporter();
-        if (!mail) {
-            logger.info('Order confirmation (SMTP not configured):', {
+        if (!isMailConfigured()) {
+            logger.info('Order confirmation (mail not configured):', {
                 orderId: oid,
                 email,
                 orderNumber,
                 tracking: tracking || null,
-                confirmUrl
+                confirmUrl,
+                storeName
             });
-            console.log('\n📧 Order confirmation (set SMTP_* in backend/.env to send email):\n');
+            console.log('\n📧 Order confirmation (set MAIL_RELAY_* or SMTP_* in backend/.env to send email):\n');
             console.log(`   To: ${email}`);
             console.log(`   Order: ${orderNumber}`);
+            console.log(`   Store: ${storeName}`);
             if (tracking) console.log(`   Tracking: ${tracking}`);
             console.log(`   ${confirmUrl}\n`);
             return;
         }
 
-        await mail.transporter.sendMail({
-            from: mail.from,
+        const result = await sendMail({
             to: email,
-            subject: `Business One — order confirmation ${orderNumber}`,
+            subject: `${storeName} — order confirmation ${orderNumber}`,
             text,
-            html
+            html,
+            logTag: 'Order confirmation email',
+            ...identity.mailFields
         });
-        logger.info(`Order confirmation email sent for order ${oid} to ${email}`);
+        if (result.sent) {
+            logger.info(`Order confirmation email sent for order ${oid} to ${email}`, {
+                storeName,
+                replyTo: identity.replyTo || null
+            });
+        } else {
+            logger.warn(`Order confirmation email not sent for order ${oid}`, {
+                reason: result.reason
+            });
+        }
     } catch (err) {
         logger.error(`Failed to send order confirmation email for order ${oid}:`, err);
     }

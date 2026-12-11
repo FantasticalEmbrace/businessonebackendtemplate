@@ -11,6 +11,7 @@ const { buildRegisterHardwareProfile } = require('./posRegisterHardware');
 const { loadPosRegisterExperienceSettings } = require('./posRegisterExperienceSettings');
 const { loadPosCardCheckoutSettings } = require('./posCardCheckoutSettings');
 const { listEquipment } = require('./posEquipment');
+const { STORE_TIMEZONE } = require('../utils/storeTimezone');
 
 function formatMoney(amount) {
     const n = Number(amount);
@@ -28,7 +29,9 @@ function escapeHtml(text) {
 function formatReceiptDate(value) {
     const d = value ? new Date(value) : new Date();
     if (Number.isNaN(d.getTime())) return '';
+    // Same store zone as EDSA/calendar — not the UTC server clock.
     return d.toLocaleString('en-US', {
+        timeZone: STORE_TIMEZONE,
         year: 'numeric',
         month: 'short',
         day: 'numeric',

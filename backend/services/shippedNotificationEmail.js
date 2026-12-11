@@ -4,6 +4,12 @@ const logger = require('../utils/logger');
 const { getStorefrontPublicBaseUrl } = require('../utils/storefrontUrl');
 const { resolveTrackingInfo, resolveCarrier } = require('../utils/trackingUrl');
 const { renderOrderProgressEmailHtml } = require('../utils/orderProgress');
+const { sendMail, isMailConfigured } = require('../utils/mailTransporter');
+const {
+    resolveMerchantOutboundIdentity,
+    wrapMerchantCustomerEmail,
+    merchantCtaButton
+} = require('../utils/merchantOutboundMail');
 
 const ORDER_EMAIL_FIELDS = `
     id, order_number, email, shipping_first_name, tracking_number, tracking_url,
@@ -18,24 +24,6 @@ function escapeHtml(text) {
         .replace(/</g, '&lt;')
         .replace(/>/g, '&gt;')
         .replace(/"/g, '&quot;');
-}
-
-async function getMailTransporter() {
-    const smtpHost = String(process.env.SMTP_HOST || process.env.EMAIL_HOST || '').trim();
-    const smtpUser = String(process.env.SMTP_USER || process.env.EMAIL_USER || '').trim();
-    const smtpPass = String(process.env.SMTP_PASSWORD || process.env.EMAIL_PASS || '').trim();
-    const smtpPort = Number(process.env.SMTP_PORT || process.env.EMAIL_PORT || 587) || 587;
-    if (!smtpHost || !smtpUser) return null;
-    const nodemailer = require('nodemailer');
-    return {
-        transporter: nodemailer.createTransport({
-            host: smtpHost,
-            port: smtpPort,
-            secure: smtpPort === 465,
-            auth: { user: smtpUser, pass: smtpPass },
-        }),
-        from: String(process.env.SMTP_FROM || process.env.EMAIL_FROM || smtpUser).trim(),
-    };
 }
 
 /**
@@ -61,6 +49,9 @@ async function sendShippedNotificationEmail(pool, orderId) {
     const trackingUrl = trackingInfo.tracking_url || '';
     if (!email || !tracking) return;
 
+    const identity = await resolveMerchantOutboundIdentity(pool);
+    const branding = identity.branding;
+    const storeName = identity.storeName;
     const carrier = String(resolveCarrier(order, tracking) || 'your carrier').toUpperCase();
     const first = String(order.shipping_first_name || '').trim() || 'there';
     const orderNumber = String(order.order_number || oid);
@@ -69,46 +60,50 @@ async function sendShippedNotificationEmail(pool, orderId) {
     const progressHtml = renderOrderProgressEmailHtml(order, {
         trackingNumber: tracking,
         trackingUrl,
-        escapeHtml: escapeHtml,
+        escapeHtml: escapeHtml
     });
 
     const trackButton = trackingUrl
-        ? `<p style="margin:0 0 16px;text-align:center;">
-                <a href="${escapeHtml(trackingUrl)}" style="display:inline-block;padding:12px 22px;background:#ff9b1f;color:#fff;text-decoration:none;border-radius:6px;font-weight:600;">Track My Package</a>
-           </p>`
+        ? `<p style="margin:0 0 16px;text-align:center;">${merchantCtaButton(trackingUrl, 'Track My Package', branding)}</p>`
         : '';
 
-    const html = `
-        <div style="font-family:Inter,system-ui,sans-serif;color:#111827;max-width:560px;">
-            <h2 style="color:#ff9b1f;margin:0 0 8px;">Your order has shipped!</h2>
-            <p>Hello ${escapeHtml(first)},</p>
-            <p>Great news — your Business One order <strong>${escapeHtml(orderNumber)}</strong> is on its way via <strong>${escapeHtml(carrier)}</strong>.</p>
-            ${progressHtml}
-            ${trackButton}
-            <p>You can also view this order anytime in <a href="${escapeHtml(accountUrl)}" style="color:#ff9b1f;">your account</a>.</p>
-            <p style="font-size:13px;color:#6b7280;margin-top:20px;">
-                Please allow up to 24 hours for the carrier to scan your package and update tracking information.
-            </p>
-            <p style="margin-top:24px;color:#6b7280;font-size:13px;">Thank you for shopping with Business One.</p>
-        </div>
-    `;
+    const bodyHtml = `
+        <p>Hello ${escapeHtml(first)},</p>
+        <p>Great news — your <strong>${escapeHtml(storeName)}</strong> order <strong>${escapeHtml(orderNumber)}</strong> is on its way via <strong>${escapeHtml(carrier)}</strong>.</p>
+        ${progressHtml}
+        ${trackButton}
+        <p>You can also view this order anytime in <a href="${escapeHtml(accountUrl)}" style="color:${(branding.colors && branding.colors.primary) || '#ff9b1f'};">your account</a>.</p>
+        <p style="font-size:13px;color:${(branding.colors && branding.colors.textMuted) || '#6b7280'};margin-top:20px;">
+            Please allow up to 24 hours for the carrier to scan your package and update tracking information.
+        </p>
+        <p style="margin-top:24px;color:${(branding.colors && branding.colors.textMuted) || '#6b7280'};font-size:13px;">Thank you for shopping with ${escapeHtml(storeName)}.</p>`;
 
-    const mail = await getMailTransporter();
-    if (!mail) {
-        logger.info(`Shipped email (SMTP not configured) order ${orderNumber} → ${email}`, {
+    const html = wrapMerchantCustomerEmail({
+        branding,
+        headline: 'Your order has shipped!',
+        preheader: `Order ${orderNumber} shipped`,
+        bodyHtml
+    });
+
+    if (!isMailConfigured()) {
+        logger.info(`Shipped email (mail not configured) order ${orderNumber} → ${email}`, {
             tracking,
             trackingUrl,
+            storeName
         });
         return;
     }
 
-    await mail.transporter.sendMail({
-        from: mail.from,
+    const result = await sendMail({
         to: email,
-        subject: `Your Business One order ${orderNumber} has shipped`,
+        subject: `Your ${storeName} order ${orderNumber} has shipped`,
         html,
+        logTag: 'Shipped notification email',
+        ...identity.mailFields
     });
-    logger.info(`Shipped notification sent for order ${orderNumber} → ${email}`);
+    if (result.sent) {
+        logger.info(`Shipped notification sent for order ${orderNumber} → ${email}`, { storeName });
+    }
 }
 
 /**
@@ -139,6 +134,9 @@ async function sendLabelCreatedNotificationEmail(pool, orderId) {
     );
     if (!mark.affectedRows) return;
 
+    const identity = await resolveMerchantOutboundIdentity(pool);
+    const branding = identity.branding;
+    const storeName = identity.storeName;
     const trackingUrl = trackingInfo.tracking_url || '';
     const carrier = String(resolveCarrier(order, tracking) || 'your carrier').toUpperCase();
     const first = String(order.shipping_first_name || '').trim() || 'there';
@@ -148,46 +146,50 @@ async function sendLabelCreatedNotificationEmail(pool, orderId) {
     const progressHtml = renderOrderProgressEmailHtml(order, {
         trackingNumber: tracking,
         trackingUrl,
-        escapeHtml: escapeHtml,
+        escapeHtml: escapeHtml
     });
 
     const trackButton = trackingUrl
-        ? `<p style="margin:0 0 16px;text-align:center;">
-                <a href="${escapeHtml(trackingUrl)}" style="display:inline-block;padding:12px 22px;background:#ff9b1f;color:#fff;text-decoration:none;border-radius:6px;font-weight:600;">Track My Package</a>
-           </p>`
+        ? `<p style="margin:0 0 16px;text-align:center;">${merchantCtaButton(trackingUrl, 'Track My Package', branding)}</p>`
         : '';
 
-    const html = `
-        <div style="font-family:Inter,system-ui,sans-serif;color:#111827;max-width:560px;">
-            <h2 style="color:#ff9b1f;margin:0 0 8px;">Your order is ready to ship</h2>
-            <p>Hello ${escapeHtml(first)},</p>
-            <p>We created a shipping label for your Business One order <strong>${escapeHtml(orderNumber)}</strong>. Your package will ship via <strong>${escapeHtml(carrier)}</strong> soon.</p>
-            ${progressHtml}
-            ${trackButton}
-            <p>You can also view this order anytime in <a href="${escapeHtml(accountUrl)}" style="color:#ff9b1f;">your account</a>.</p>
-            <p style="font-size:13px;color:#6b7280;margin-top:20px;">
-                Carrier tracking may take up to 24 hours to show movement after your package is picked up.
-            </p>
-            <p style="margin-top:24px;color:#6b7280;font-size:13px;">Thank you for shopping with Business One.</p>
-        </div>
-    `;
+    const bodyHtml = `
+        <p>Hello ${escapeHtml(first)},</p>
+        <p>We created a shipping label for your <strong>${escapeHtml(storeName)}</strong> order <strong>${escapeHtml(orderNumber)}</strong>. Your package will ship via <strong>${escapeHtml(carrier)}</strong> soon.</p>
+        ${progressHtml}
+        ${trackButton}
+        <p>You can also view this order anytime in <a href="${escapeHtml(accountUrl)}" style="color:${(branding.colors && branding.colors.primary) || '#ff9b1f'};">your account</a>.</p>
+        <p style="font-size:13px;color:${(branding.colors && branding.colors.textMuted) || '#6b7280'};margin-top:20px;">
+            Carrier tracking may take up to 24 hours to show movement after your package is picked up.
+        </p>
+        <p style="margin-top:24px;color:${(branding.colors && branding.colors.textMuted) || '#6b7280'};font-size:13px;">Thank you for shopping with ${escapeHtml(storeName)}.</p>`;
 
-    const mail = await getMailTransporter();
-    if (!mail) {
-        logger.info(`Label tracking email (SMTP not configured) order ${orderNumber} → ${email}`, {
+    const html = wrapMerchantCustomerEmail({
+        branding,
+        headline: 'Your order is ready to ship',
+        preheader: `Tracking for order ${orderNumber}`,
+        bodyHtml
+    });
+
+    if (!isMailConfigured()) {
+        logger.info(`Label tracking email (mail not configured) order ${orderNumber} → ${email}`, {
             tracking,
             trackingUrl,
+            storeName
         });
         return;
     }
 
-    await mail.transporter.sendMail({
-        from: mail.from,
+    const result = await sendMail({
         to: email,
-        subject: `Tracking for your Business One order ${orderNumber}`,
+        subject: `Tracking for your ${storeName} order ${orderNumber}`,
         html,
+        logTag: 'Label tracking email',
+        ...identity.mailFields
     });
-    logger.info(`Label tracking notification sent for order ${orderNumber} → ${email}`);
+    if (result.sent) {
+        logger.info(`Label tracking notification sent for order ${orderNumber} → ${email}`, { storeName });
+    }
 }
 
 module.exports = { sendShippedNotificationEmail, sendLabelCreatedNotificationEmail };
