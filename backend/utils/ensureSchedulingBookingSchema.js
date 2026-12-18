@@ -114,6 +114,12 @@ async function ensureSchedulingBookingSchema(pool) {
             column: 'amount_charged',
             sql: 'ALTER TABLE scheduling_bookings ADD COLUMN amount_charged DECIMAL(10,2) NULL',
         },
+        {
+            column: 'merchant_id',
+            sql: `ALTER TABLE scheduling_bookings ADD COLUMN merchant_id VARCHAR(36) NULL
+                  COMMENT 'Set only for merchants with shop_config.scheduling',
+                  ADD INDEX idx_merchant_date (merchant_id, preferred_date)`,
+        },
     ];
 
     for (const patch of patches) {

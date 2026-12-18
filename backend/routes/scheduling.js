@@ -53,9 +53,42 @@ const {
     loadMobileBookingIntent,
     publicBookingIntent,
 } = require('../utils/mobileBookingIntent');
+const {
+    schedulingProfileFromReq,
+    profileBlockedDatesInRange,
+    loadSchedulingProfileForMerchant,
+    bookingMerchantScope,
+} = require('../utils/merchantSchedulingProfile');
 
 function isSchedulingPaymentConfigured() {
     return Boolean(getNmiPrivateApiKey() && getNmiPublicTokenizationKey());
+}
+
+function isPaymentRequiredFor(profile) {
+    if (!isSchedulingPaymentConfigured()) return false;
+    return profile ? profile.paymentRequired : true;
+}
+
+async function blockedSetFor(pool, profile, from, to) {
+    if (profile) return new Set(profileBlockedDatesInRange(profile, from, to));
+    return blockedDateSet(pool, from, to);
+}
+
+async function hoursScheduleFor(pool, profile) {
+    if (profile) return profile.schedule;
+    return loadStoreHoursSchedule(pool);
+}
+
+function slotDurationFor(profile) {
+    return profile ? profile.slotDuration : DEFAULT_SLOT_DURATION;
+}
+
+function usesSharedCalendar(profile) {
+    return !profile || profile.useSharedGoogleCalendar;
+}
+
+async function profileForBooking(pool, booking) {
+    return loadSchedulingProfileForMerchant(pool, booking && booking.merchant_id);
 }
 
 async function getAuthenticatedUserFromRequest(req) {
@@ -94,17 +127,18 @@ function finalizeSlotAvailability(dateYmd, slots, blockedSet) {
 }
 
 /** HH:MM times held by paid, confirmed website bookings only (unpaid attempts do not reserve slots). */
-async function getActiveBookedTimesForDate(pool, dateStr, excludeBookingId = null) {
+async function getActiveBookedTimesForDate(pool, dateStr, excludeBookingId = null, profile = null) {
     const excludeId = Number(excludeBookingId);
     const hasExclude = Number.isFinite(excludeId) && excludeId > 0;
     const excludeSql = hasExclude ? ' AND id <> ?' : '';
-    const params = hasExclude ? [dateStr, excludeId] : [dateStr];
+    const scope = bookingMerchantScope(profile);
+    const params = [dateStr, ...scope.params, ...(hasExclude ? [excludeId] : [])];
 
     const [rows] = await pool.execute(
         `SELECT preferred_time AS slot_time
            FROM scheduling_bookings
           WHERE preferred_date = ?
-            AND status = 'confirmed'${excludeSql}`,
+            AND status = 'confirmed'${scope.sql}${excludeSql}`,
         params
     );
     const times = new Set();
@@ -153,7 +187,7 @@ async function loadBookingForCustomer(pool, bookingId, email) {
     }
 
     const [rows] = await pool.execute(
-        `SELECT id, first_name, last_name, email, phone,
+        `SELECT id, merchant_id, first_name, last_name, email, phone,
                 preferred_date, preferred_time, status, notes, created_at,
                 google_calendar_event_id,
                 customer_request_type, customer_request_notes,
@@ -173,7 +207,7 @@ async function loadBookingRowById(pool, bookingId) {
     const id = Number(bookingId);
     if (!Number.isFinite(id) || id < 1) return null;
     const [rows] = await pool.execute(
-        `SELECT id, first_name, last_name, email, phone,
+        `SELECT id, merchant_id, first_name, last_name, email, phone,
                 preferred_date, preferred_time, status, notes, google_calendar_event_id
            FROM scheduling_bookings WHERE id = ? LIMIT 1`,
         [id]
@@ -181,7 +215,7 @@ async function loadBookingRowById(pool, bookingId) {
     return rows.length ? rows[0] : null;
 }
 
-async function isSlotAvailable(pool, dateStr, timeHm, excludeBookingId = null) {
+async function isSlotAvailable(pool, dateStr, timeHm, excludeBookingId = null, profile = null) {
     const dateYmd = normalizeDateYmd(dateStr);
     const normalizedTime = String(timeHm).slice(0, 5);
 
@@ -189,7 +223,7 @@ async function isSlotAvailable(pool, dateStr, timeHm, excludeBookingId = null) {
         return false;
     }
 
-    const blocked = await blockedDateSet(pool, dateYmd, dateYmd);
+    const blocked = await blockedSetFor(pool, profile, dateYmd, dateYmd);
     if (isDateBlocked(dateYmd, blocked)) {
         return false;
     }
@@ -198,27 +232,29 @@ async function isSlotAvailable(pool, dateStr, timeHm, excludeBookingId = null) {
         return false;
     }
 
-    const dbBooked = await getActiveBookedTimesForDate(pool, dateYmd, excludeBookingId);
+    const dbBooked = await getActiveBookedTimesForDate(pool, dateYmd, excludeBookingId, profile);
     if (dbBooked.has(normalizedTime)) {
         return false;
     }
 
-    await googleCalendar.ensureInitialized(pool);
-    if (googleCalendar.isAvailable()) {
-        try {
-            const slots = await withTimeout(
-                googleCalendar.getAvailableSlots(dateYmd, pool),
-                8000,
-                'Google Calendar slot check'
-            );
-            const match = slots.find((s) => s.time === normalizedTime);
-            if (match && !match.available) {
-                return false;
+    if (usesSharedCalendar(profile)) {
+        await googleCalendar.ensureInitialized(pool);
+        if (googleCalendar.isAvailable()) {
+            try {
+                const slots = await withTimeout(
+                    googleCalendar.getAvailableSlots(dateYmd, pool),
+                    8000,
+                    'Google Calendar slot check'
+                );
+                const match = slots.find((s) => s.time === normalizedTime);
+                if (match && !match.available) {
+                    return false;
+                }
+            } catch (err) {
+                logger.warn('Scheduling slot check: Google Calendar unavailable, using database only', {
+                    error: err.message
+                });
             }
-        } catch (err) {
-            logger.warn('Scheduling slot check: Google Calendar unavailable, using database only', {
-                error: err.message
-            });
         }
     }
     return true;
@@ -280,7 +316,7 @@ function isSchedulingBookingFinalized(row) {
     return pay === 'paid';
 }
 
-async function finalizeSchedulingBookingAfterInsert(pool, bookingId, payload, merchantId = null) {
+async function finalizeSchedulingBookingAfterInsert(pool, bookingId, payload, merchantId = null, profile = null) {
     const {
         firstName,
         lastName,
@@ -291,43 +327,45 @@ async function finalizeSchedulingBookingAfterInsert(pool, bookingId, payload, me
         notes
     } = payload;
 
-    try {
-        await googleCalendar.ensureInitialized(pool);
-        if (googleCalendar.isAvailable()) {
-            const calendarEvent = await withTimeout(
-                googleCalendar.createEvent(
-                    {
-                        firstName,
-                        lastName,
-                        email,
-                        phone,
-                        preferredDate,
-                        preferredTime,
-                        notes: notes || null,
-                        bookingId
-                    },
-                    pool
-                ),
-                12000,
-                'Google Calendar create event'
-            );
+    if (usesSharedCalendar(profile)) {
+        try {
+            await googleCalendar.ensureInitialized(pool);
+            if (googleCalendar.isAvailable()) {
+                const calendarEvent = await withTimeout(
+                    googleCalendar.createEvent(
+                        {
+                            firstName,
+                            lastName,
+                            email,
+                            phone,
+                            preferredDate,
+                            preferredTime,
+                            notes: notes || null,
+                            bookingId
+                        },
+                        pool
+                    ),
+                    12000,
+                    'Google Calendar create event'
+                );
 
-            if (calendarEvent?.eventId) {
-                try {
-                    await pool.execute(
-                        'UPDATE scheduling_bookings SET google_calendar_event_id = ? WHERE id = ?',
-                        [calendarEvent.eventId, bookingId]
-                    );
-                } catch (dbError) {
-                    logger.warn(
-                        'Could not store calendar event ID (column may not exist):',
-                        dbError.message
-                    );
+                if (calendarEvent?.eventId) {
+                    try {
+                        await pool.execute(
+                            'UPDATE scheduling_bookings SET google_calendar_event_id = ? WHERE id = ?',
+                            [calendarEvent.eventId, bookingId]
+                        );
+                    } catch (dbError) {
+                        logger.warn(
+                            'Could not store calendar event ID (column may not exist):',
+                            dbError.message
+                        );
+                    }
                 }
             }
+        } catch (calendarError) {
+            logger.error('Google Calendar sync error (booking still saved):', calendarError);
         }
-    } catch (calendarError) {
-        logger.error('Google Calendar sync error (booking still saved):', calendarError);
     }
 
     try {
@@ -344,7 +382,8 @@ async function finalizeSchedulingBookingAfterInsert(pool, bookingId, payload, me
                     preferredTime,
                     notes: notes || null
                 },
-                merchantId
+                merchantId,
+                profile
             ),
             15000,
             'Scheduling confirmation email'
@@ -354,7 +393,7 @@ async function finalizeSchedulingBookingAfterInsert(pool, bookingId, payload, me
     }
 }
 
-async function sendSchedulingBookingConfirmations(pool, bookingId, emailFields, merchantId = null) {
+async function sendSchedulingBookingConfirmations(pool, bookingId, emailFields, merchantId = null, profile = null) {
     const emailPayload = {
         bookingId,
         firstName: emailFields.firstName,
@@ -366,8 +405,8 @@ async function sendSchedulingBookingConfirmations(pool, bookingId, emailFields, 
     };
     try {
         await Promise.all([
-            sendBookingReceivedEmail(emailPayload, { pool }),
-            sendBookingReceivedStoreEmail(emailPayload, { pool, merchantId })
+            sendBookingReceivedEmail(emailPayload, { pool, profile }),
+            sendBookingReceivedStoreEmail(emailPayload, { pool, merchantId, profile })
         ]);
     } catch (emailErr) {
         logger.error('Scheduling booking notification email error (booking saved):', emailErr);
@@ -390,8 +429,9 @@ function bookingEmailPayload(row) {
 // Get business hours for Scheduling service
 router.get('/hours', async (req, res) => {
     try {
-        const schedule = await loadStoreHoursSchedule(req.pool);
-        const payload = publicHoursPayload(schedule, DEFAULT_SLOT_DURATION);
+        const profile = schedulingProfileFromReq(req);
+        const schedule = await hoursScheduleFor(req.pool, profile);
+        const payload = publicHoursPayload(schedule, slotDurationFor(profile));
         res.set('Cache-Control', 'no-store, no-cache, must-revalidate');
         res.json({
             hours: payload.hours,
@@ -445,11 +485,14 @@ router.get('/info', async (req, res) => {
 // Booking context for calendar UI (store timezone, blocked dates, payment)
 router.get('/booking-context', async (req, res) => {
     try {
+        const profile = schedulingProfileFromReq(req);
         const from = normalizeDateYmd(req.query.from) || getStoreTodayYmd();
         const to = normalizeDateYmd(req.query.to) || from;
-        const blocked = await listBlockedDates(req.pool, from, to);
+        const blockedDates = profile
+            ? profileBlockedDatesInRange(profile, from, to)
+            : (await listBlockedDates(req.pool, from, to)).map((b) => b.date);
         const price = await getSchedulingServicePrice(req.pool);
-        const paymentConfigured = isSchedulingPaymentConfigured();
+        const paymentConfigured = isPaymentRequiredFor(profile);
         const authUser = await getAuthenticatedUserFromRequest(req);
         let savedCards = [];
         if (authUser) {
@@ -461,26 +504,30 @@ router.get('/booking-context', async (req, res) => {
         }
 
         let shopVerticals = [];
-        let serviceBookingsEnabled = true;
-        try {
-            const shop = await loadPosShopSettings(req.pool);
-            shopVerticals = Array.isArray(shop.shopVerticals) ? shop.shopVerticals : [];
-            serviceBookingsEnabled = shop.serviceBookingsEnabled !== false;
-        } catch (shopErr) {
-            logger.warn('Scheduling booking-context shop settings:', shopErr.message);
+        let serviceBookingsEnabled = profile ? profile.serviceBookingsEnabled : true;
+        if (!profile) {
+            try {
+                const shop = await loadPosShopSettings(req.pool);
+                shopVerticals = Array.isArray(shop.shopVerticals) ? shop.shopVerticals : [];
+                serviceBookingsEnabled = shop.serviceBookingsEnabled !== false;
+            } catch (shopErr) {
+                logger.warn('Scheduling booking-context shop settings:', shopErr.message);
+            }
         }
 
-        let hoursPayload = publicHoursPayload(null, DEFAULT_SLOT_DURATION);
+        let hoursPayload = publicHoursPayload(null, slotDurationFor(profile));
         try {
-            const schedule = await loadStoreHoursSchedule(req.pool);
-            hoursPayload = publicHoursPayload(schedule, DEFAULT_SLOT_DURATION);
+            const schedule = await hoursScheduleFor(req.pool, profile);
+            hoursPayload = publicHoursPayload(schedule, slotDurationFor(profile));
         } catch (hoursErr) {
             logger.warn('Scheduling booking-context hours:', hoursErr.message);
         }
 
         let bookingIntent = null;
         try {
-            const intentOpts = await loadMobileBookingIntent(req.pool);
+            const intentOpts = profile
+                ? profile.bookingIntent
+                : await loadMobileBookingIntent(req.pool);
             const hints = timingHintsFromSchedule(hoursPayload.schedule);
             bookingIntent = publicBookingIntent(intentOpts, hints);
         } catch (intentErr) {
@@ -491,7 +538,7 @@ router.get('/booking-context', async (req, res) => {
         res.json({
             storeTimezone: STORE_TIMEZONE,
             todayYmd: getStoreTodayYmd(),
-            blockedDates: blocked.map((b) => b.date),
+            blockedDates,
             price,
             paymentRequired: paymentConfigured,
             paymentEnabled: paymentConfigured,
@@ -526,6 +573,7 @@ router.get('/booking-context', async (req, res) => {
 // Get available time slots for a date
 router.get('/available-slots', async (req, res) => {
     try {
+        const profile = schedulingProfileFromReq(req);
         const { date, excludeBookingId } = req.query;
 
         if (!date) {
@@ -542,7 +590,7 @@ router.get('/available-slots', async (req, res) => {
             return res.json({ slots: [] });
         }
 
-        const blocked = await blockedDateSet(req.pool, dateYmd, dateYmd);
+        const blocked = await blockedSetFor(req.pool, profile, dateYmd, dateYmd);
         if (isDateBlocked(dateYmd, blocked)) {
             res.set('Cache-Control', 'no-store, no-cache, must-revalidate');
             return res.json({ slots: [] });
@@ -553,7 +601,8 @@ router.get('/available-slots', async (req, res) => {
             dbBooked = await getActiveBookedTimesForDate(
                 req.pool,
                 dateYmd,
-                excludeBookingId || null
+                excludeBookingId || null,
+                profile
             );
         } catch (bookedErr) {
             logger.warn('Available slots: database booked times unavailable', {
@@ -563,28 +612,37 @@ router.get('/available-slots', async (req, res) => {
 
         let hoursSchedule = null;
         try {
-            hoursSchedule = await loadStoreHoursSchedule(req.pool);
+            hoursSchedule = await hoursScheduleFor(req.pool, profile);
         } catch (_) {
             hoursSchedule = null;
         }
 
+        const duration = slotDurationFor(profile);
         let slots = [];
-        try {
-            await googleCalendar.ensureInitialized(req.pool);
-            slots = await googleCalendar.getAvailableSlots(
-                dateYmd,
-                req.pool,
-                hoursSchedule,
-                DEFAULT_SLOT_DURATION
-            );
-        } catch (calErr) {
-            logger.warn('Available slots: calendar unavailable, using defaults', {
-                error: calErr.message,
-            });
+        if (usesSharedCalendar(profile)) {
+            try {
+                await googleCalendar.ensureInitialized(req.pool);
+                slots = await googleCalendar.getAvailableSlots(
+                    dateYmd,
+                    req.pool,
+                    hoursSchedule,
+                    duration
+                );
+            } catch (calErr) {
+                logger.warn('Available slots: calendar unavailable, using defaults', {
+                    error: calErr.message,
+                });
+                slots = googleCalendar.generateDefaultSlots(
+                    dateYmd,
+                    hoursSchedule,
+                    duration
+                );
+            }
+        } else {
             slots = googleCalendar.generateDefaultSlots(
                 dateYmd,
                 hoursSchedule,
-                DEFAULT_SLOT_DURATION
+                duration
             );
         }
 
@@ -621,7 +679,8 @@ router.post('/book', schedulingBookingValidation, async (req, res) => {
             savedCardId: savedCardIdRaw
         } = req.body;
 
-        const paymentRequired = isSchedulingPaymentConfigured();
+        const profile = schedulingProfileFromReq(req);
+        const paymentRequired = isPaymentRequiredFor(profile);
         const payment_token = String(paymentTokenRaw || '').trim();
         const savedCardId =
             savedCardIdRaw != null && savedCardIdRaw !== '' ? Number(savedCardIdRaw) : null;
@@ -689,7 +748,7 @@ router.post('/book', schedulingBookingValidation, async (req, res) => {
         }
 
         const normalizedTime = String(preferredTime).slice(0, 5);
-        if (!(await isSlotAvailable(req.pool, preferredDate, normalizedTime))) {
+        if (!(await isSlotAvailable(req.pool, preferredDate, normalizedTime, null, profile))) {
             return res.status(409).json({
                 error:
                     'That time is no longer available. Please choose another slot.',
@@ -728,7 +787,7 @@ router.post('/book', schedulingBookingValidation, async (req, res) => {
 
             paymentReference = pay.transactionId || null;
 
-            if (!(await isSlotAvailable(req.pool, preferredDate, normalizedTime))) {
+            if (!(await isSlotAvailable(req.pool, preferredDate, normalizedTime, null, profile))) {
                 if (paymentReference) {
                     const voidResult = await nmiVoid({
                         securityKey: getNmiPrivateApiKey(),
@@ -756,12 +815,13 @@ router.post('/book', schedulingBookingValidation, async (req, res) => {
 
         const [result] = await req.pool.execute(`
             INSERT INTO scheduling_bookings (
-                user_id, first_name, last_name, email, phone,
+                user_id, merchant_id, first_name, last_name, email, phone,
                 preferred_date, preferred_time, alternative_date, alternative_time, notes,
                 status, confirmed_date, confirmed_time, payment_status, amount_charged, payment_reference
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         `, [
             authUser?.id || null,
+            profile ? profile.merchantId : null,
             firstName,
             lastName,
             email,
@@ -815,7 +875,8 @@ router.post('/book', schedulingBookingValidation, async (req, res) => {
                     preferredTime: normalizedTime,
                     notes: notes || null
                 },
-                req.merchantId || null
+                req.merchantId || null,
+                profile
             );
         }
     } catch (error) {
@@ -926,12 +987,14 @@ router.post('/bookings/:id/cancel-appointment', schedulingCustomerEmailValidatio
             await deleteBookingCalendarEvent(req.pool, booking.google_calendar_event_id);
         }
 
+        const profile = (await profileForBooking(req.pool, booking)) || schedulingProfileFromReq(req);
         try {
             await Promise.all([
-                sendAppointmentCancelledEmail(prevPayload, { pool: req.pool }),
+                sendAppointmentCancelledEmail(prevPayload, { pool: req.pool, profile }),
                 sendAppointmentCancelledStoreEmail(prevPayload, {
                     pool: req.pool,
-                    merchantId: req.merchantId || null
+                    merchantId: booking.merchant_id || req.merchantId || null,
+                    profile
                 })
             ]);
         } catch (emailErr) {
@@ -981,7 +1044,8 @@ router.post('/bookings/:id/reschedule-appointment', schedulingCustomerReschedule
             });
         }
 
-        if (!(await isSlotAvailable(req.pool, dateYmd, normalizedTime, bookingId))) {
+        const profile = (await profileForBooking(req.pool, booking)) || schedulingProfileFromReq(req);
+        if (!(await isSlotAvailable(req.pool, dateYmd, normalizedTime, bookingId, profile))) {
             return res.status(409).json({
                 error: 'That time is no longer available. Please choose another slot.',
                 code: 'SLOT_TAKEN',
@@ -1009,7 +1073,7 @@ router.post('/bookings/:id/reschedule-appointment', schedulingCustomerReschedule
         );
 
         const updated = await loadBookingRowById(req.pool, bookingId);
-        if (updated) {
+        if (updated && usesSharedCalendar(profile)) {
             await syncBookingCalendarEvent(req.pool, updated);
         }
 
@@ -1017,11 +1081,13 @@ router.post('/bookings/:id/reschedule-appointment', schedulingCustomerReschedule
         try {
             await Promise.all([
                 sendAppointmentRescheduledEmail(emailPayload, previousDate, previousTime, {
-                    pool: req.pool
+                    pool: req.pool,
+                    profile
                 }),
                 sendAppointmentRescheduledStoreEmail(emailPayload, previousDate, previousTime, {
                     pool: req.pool,
-                    merchantId: req.merchantId || null
+                    merchantId: booking.merchant_id || req.merchantId || null,
+                    profile
                 })
             ]);
         } catch (emailErr) {

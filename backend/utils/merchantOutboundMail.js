@@ -106,34 +106,52 @@ async function loadSettingMap(pool, keys) {
  */
 async function resolveMerchantOutboundIdentity(pool, opts = {}) {
     const preferBookingEmail = opts.preferBookingEmail !== false;
+    const profile = opts.profile && typeof opts.profile === 'object' ? opts.profile : null;
     const developerEmails = await loadDeveloperEmails(pool);
-    const settings = await loadSettingMap(pool, [
-        KEY_SCHEDULING_NOTIFY,
-        KEY_STORE_EMAIL,
-        KEY_STORE_NAME
-    ]);
+    const settings = profile
+        ? new Map()
+        : await loadSettingMap(pool, [
+              KEY_SCHEDULING_NOTIFY,
+              KEY_STORE_EMAIL,
+              KEY_STORE_NAME
+          ]);
 
-    const branding = pool
-        ? await resolveStoreBranding(pool)
-        : {
-              storeName: String(process.env.STORE_NAME || process.env.POS_STORE_NAME || '').trim() || 'Store',
-              storeEmail: String(process.env.STORE_EMAIL || '').trim(),
-              storePhone: String(process.env.STORE_PHONE || '').trim(),
-              logoUrl: '',
-              websiteUrl: '',
-              colors: {
-                  primary: '#1f2937',
-                  primaryDark: '#111827',
-                  accent: '#4b5563',
-                  lightGreen: '#f3f4f6',
-                  text: '#111827',
-                  textMuted: '#4b5563',
-                  border: '#e5e7eb',
-                  pageBg: '#f3f4f6'
-              },
-              font: 'Inter, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Arial, sans-serif',
+    const defaultColors = {
+        primary: '#1f2937',
+        primaryDark: '#111827',
+        accent: '#4b5563',
+        lightGreen: '#f3f4f6',
+        text: '#111827',
+        textMuted: '#4b5563',
+        border: '#e5e7eb',
+        pageBg: '#f3f4f6'
+    };
+    const defaultFont =
+        'Inter, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Arial, sans-serif';
+
+    const branding = profile
+        ? {
+              storeName: profile.branding?.storeName || 'Store',
+              storeEmail: profile.branding?.storeEmail || profile.notifyEmail || '',
+              storePhone: profile.branding?.storePhone || '',
+              logoUrl: profile.branding?.logoUrl || '',
+              websiteUrl: profile.branding?.websiteUrl || '',
+              colors: { ...defaultColors, ...(profile.branding?.colors || {}) },
+              font: profile.branding?.font || defaultFont,
               isPrincipalStore: false
-          };
+          }
+        : pool
+          ? await resolveStoreBranding(pool)
+          : {
+                storeName: String(process.env.STORE_NAME || process.env.POS_STORE_NAME || '').trim() || 'Store',
+                storeEmail: String(process.env.STORE_EMAIL || '').trim(),
+                storePhone: String(process.env.STORE_PHONE || '').trim(),
+                logoUrl: '',
+                websiteUrl: '',
+                colors: defaultColors,
+                font: defaultFont,
+                isPrincipalStore: false
+            };
 
     const storeName =
         String(settings.get(KEY_STORE_NAME) || '').trim() ||
@@ -147,11 +165,13 @@ async function resolveMerchantOutboundIdentity(pool, opts = {}) {
         return email;
     };
 
-    const bookingEmail = pickMerchantAddress(settings.get(KEY_SCHEDULING_NOTIFY));
+    const bookingEmail = pickMerchantAddress(
+        profile ? profile.notifyEmail : settings.get(KEY_SCHEDULING_NOTIFY)
+    );
     const storeEmail =
         pickMerchantAddress(settings.get(KEY_STORE_EMAIL)) ||
         pickMerchantAddress(branding.storeEmail) ||
-        pickMerchantAddress(process.env.STORE_EMAIL);
+        (profile ? '' : pickMerchantAddress(process.env.STORE_EMAIL));
 
     const merchantEmail = preferBookingEmail
         ? bookingEmail || storeEmail

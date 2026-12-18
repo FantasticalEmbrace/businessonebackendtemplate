@@ -70,7 +70,10 @@ async function loadDesignatedNotifyEmail(pool) {
  * 2) Else active shop admins (admin / manager / assistant_manager)
  * Never includes developer-role accounts, and never falls back to SMTP_USER.
  */
-async function resolveStoreNotifyRecipients(pool, merchantId = null) {
+async function resolveStoreNotifyRecipients(pool, merchantId = null, profile = null) {
+    if (profile && profile.notifyEmail) {
+        return [profile.notifyEmail];
+    }
     const recipients = [];
     const seen = new Set();
     const developerEmails = new Set();
@@ -217,6 +220,7 @@ async function sendEmail({ to, subject, html, text, logTag, replyTo, fromName, f
 async function sendStoreNotificationEmail({
     pool,
     merchantId,
+    profile = null,
     booking,
     subject,
     html,
@@ -226,7 +230,7 @@ async function sendStoreNotificationEmail({
     from,
     replyTo
 }) {
-    const recipients = await resolveStoreNotifyRecipients(pool, merchantId || null);
+    const recipients = await resolveStoreNotifyRecipients(pool, merchantId || null, profile);
     if (!recipients.length) {
         logger.warn(`${logTag} skipped — no store admin recipients (developer excluded)`, {
             bookingId: booking?.bookingId || null,
@@ -278,10 +282,10 @@ function contactHintHtml(identity) {
     return `Questions? ${bits.join(' or ')}.`;
 }
 
-async function sendBookingReceivedEmail(booking, { pool = null } = {}) {
+async function sendBookingReceivedEmail(booking, { pool = null, profile = null } = {}) {
     const email = String(booking.email || '').trim();
     if (!email) return;
-    const identity = await resolveMerchantOutboundIdentity(pool, { preferBookingEmail: true });
+    const identity = await resolveMerchantOutboundIdentity(pool, { preferBookingEmail: true, profile });
     const storeName = identity.storeName;
     const branding = identity.branding;
     const name = `${booking.firstName || ''}`.trim() || 'there';
@@ -332,8 +336,8 @@ async function sendBookingReceivedEmail(booking, { pool = null } = {}) {
 }
 
 /** Notify store admins (not developer) when a customer books online. */
-async function sendBookingReceivedStoreEmail(booking, { pool = null, merchantId = null } = {}) {
-    const identity = await resolveMerchantOutboundIdentity(pool, { preferBookingEmail: true });
+async function sendBookingReceivedStoreEmail(booking, { pool = null, merchantId = null, profile = null } = {}) {
+    const identity = await resolveMerchantOutboundIdentity(pool, { preferBookingEmail: true, profile });
     const storeName = identity.storeName;
     const branding = identity.branding;
     const customerName = [booking.firstName, booking.lastName].filter(Boolean).join(' ') || 'Customer';
@@ -360,6 +364,7 @@ async function sendBookingReceivedStoreEmail(booking, { pool = null, merchantId 
     await sendStoreNotificationEmail({
         pool,
         merchantId,
+        profile,
         booking,
         subject,
         html,
@@ -382,10 +387,10 @@ function changeRequestDetailsHtml(booking, requestType) {
 }
 
 /** Customer cancelled online — immediate confirmation. */
-async function sendAppointmentCancelledEmail(booking, { pool = null } = {}) {
+async function sendAppointmentCancelledEmail(booking, { pool = null, profile = null } = {}) {
     const email = String(booking.email || '').trim();
     if (!email) return;
-    const identity = await resolveMerchantOutboundIdentity(pool, { preferBookingEmail: true });
+    const identity = await resolveMerchantOutboundIdentity(pool, { preferBookingEmail: true, profile });
     const storeName = identity.storeName;
     const branding = identity.branding;
     const name = `${booking.firstName || ''}`.trim() || 'there';
@@ -416,8 +421,8 @@ async function sendAppointmentCancelledEmail(booking, { pool = null } = {}) {
     });
 }
 
-async function sendAppointmentCancelledStoreEmail(booking, { pool = null, merchantId = null } = {}) {
-    const identity = await resolveMerchantOutboundIdentity(pool, { preferBookingEmail: true });
+async function sendAppointmentCancelledStoreEmail(booking, { pool = null, merchantId = null, profile = null } = {}) {
+    const identity = await resolveMerchantOutboundIdentity(pool, { preferBookingEmail: true, profile });
     const storeName = identity.storeName;
     const branding = identity.branding;
     const customerName = [booking.firstName, booking.lastName].filter(Boolean).join(' ') || 'Customer';
@@ -444,6 +449,7 @@ async function sendAppointmentCancelledStoreEmail(booking, { pool = null, mercha
     await sendStoreNotificationEmail({
         pool,
         merchantId,
+        profile,
         booking,
         subject,
         html,
@@ -454,10 +460,10 @@ async function sendAppointmentCancelledStoreEmail(booking, { pool = null, mercha
 }
 
 /** Customer rescheduled online — new time confirmed immediately. */
-async function sendAppointmentRescheduledEmail(booking, previousDate, previousTime, { pool = null } = {}) {
+async function sendAppointmentRescheduledEmail(booking, previousDate, previousTime, { pool = null, profile = null } = {}) {
     const email = String(booking.email || '').trim();
     if (!email) return;
-    const identity = await resolveMerchantOutboundIdentity(pool, { preferBookingEmail: true });
+    const identity = await resolveMerchantOutboundIdentity(pool, { preferBookingEmail: true, profile });
     const storeName = identity.storeName;
     const branding = identity.branding;
     const links = urls(booking.bookingId, email);
@@ -501,9 +507,9 @@ async function sendAppointmentRescheduledStoreEmail(
     booking,
     previousDate,
     previousTime,
-    { pool = null, merchantId = null } = {}
+    { pool = null, merchantId = null, profile = null } = {}
 ) {
-    const identity = await resolveMerchantOutboundIdentity(pool, { preferBookingEmail: true });
+    const identity = await resolveMerchantOutboundIdentity(pool, { preferBookingEmail: true, profile });
     const storeName = identity.storeName;
     const branding = identity.branding;
     const customerName = [booking.firstName, booking.lastName].filter(Boolean).join(' ') || 'Customer';
@@ -533,6 +539,7 @@ async function sendAppointmentRescheduledStoreEmail(
     await sendStoreNotificationEmail({
         pool,
         merchantId,
+        profile,
         booking,
         subject,
         html,

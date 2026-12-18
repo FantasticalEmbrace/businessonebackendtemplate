@@ -520,17 +520,6 @@ app.get('/images/products/:filename', async (req, res) => {
 
 app.use('/uploads', express.static(uploadsDir));
 
-// Service worker: dedicated handler (correct MIME, no-cache, scope) — avoids flaky registration on :3001
-app.get('/service-worker.js', (req, res, next) => {
-    const swPath = path.join(rootPath, 'service-worker.js');
-    res.type('application/javascript');
-    res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
-    res.setHeader('Service-Worker-Allowed', '/');
-    res.sendFile(path.resolve(swPath), (err) => {
-        if (err) next(err);
-    });
-});
-
 // Staging / preview hosts: block indexing (unset before production launch).
 if (process.env.STAGING_BLOCK_INDEXING === 'true') {
     app.use((req, res, next) => {
@@ -542,6 +531,19 @@ if (process.env.STAGING_BLOCK_INDEXING === 'true') {
         res.send('User-agent: *\nDisallow: /\n');
     });
 }
+
+// MMP is API-only: signup and every front end live on Business One / each client's own site.
+// Only the API, uploaded media, product images and the POS redirect are reachable over HTTP.
+const API_ONLY_PREFIXES = ['/api/', '/uploads/', '/images/products/', '/pos'];
+app.use((req, res, next) => {
+    if (req.method !== 'GET' && req.method !== 'HEAD') return next();
+    const p = String(req.path || '');
+    if (p === '/api' || API_ONLY_PREFIXES.some((prefix) => p.startsWith(prefix))) return next();
+    if (p === '/') {
+        return res.type('text/plain').send('Business One Merchant Platform API');
+    }
+    return res.status(404).type('text/plain').send('Not found');
+});
 
 // Clean URLs: /products.html → 301 /products (before SEO CSV + static).
 app.use(createHtmlToCleanRedirectMiddleware());
