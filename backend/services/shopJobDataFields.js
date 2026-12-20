@@ -113,6 +113,11 @@ const JOB_DATA_KEYS = Object.freeze([
     'jobSiteCity',
     'jobSiteState',
     'jobSiteZip',
+    'visitMapStatus',
+    'visitMapNotes',
+    'visitMapLat',
+    'visitMapLon',
+    'visitMapUpdatedAt',
     'workItems',
     'milestonePay',
     'estimateSentAt',
@@ -250,6 +255,11 @@ function pickJobData(job = {}) {
     data.diagFindings = String(data.diagFindings || '');
     data.teardownFindings = String(data.teardownFindings || '');
     data.scanNotes = String(data.scanNotes || '');
+    data.visitMapStatus = String(data.visitMapStatus || '').trim();
+    data.visitMapNotes = Array.isArray(data.visitMapNotes) ? data.visitMapNotes : [];
+    data.visitMapLat = Number.isFinite(Number(data.visitMapLat)) ? Number(data.visitMapLat) : null;
+    data.visitMapLon = Number.isFinite(Number(data.visitMapLon)) ? Number(data.visitMapLon) : null;
+    data.visitMapUpdatedAt = data.visitMapUpdatedAt ? String(data.visitMapUpdatedAt) : null;
     data.itemKind = normalizeItemKind(data.itemKind);
     data.furnitureId = String(data.furnitureId || '').trim();
     data.furnitureType = String(data.furnitureType || '').trim();
