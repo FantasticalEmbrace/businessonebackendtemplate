@@ -10,6 +10,7 @@ const {
 } = require('../middleware/validation');
 const googleCalendar = require('../services/google-calendar');
 const { isUsPhoneDisplay } = require('../utils/usPhoneDisplay');
+const { resolveSchedulingCustomerId } = require('../services/schedulingCustomer');
 const {
     sendBookingReceivedEmail,
     sendBookingReceivedStoreEmail,
@@ -813,6 +814,15 @@ router.post('/book', schedulingBookingValidation, async (req, res) => {
             }
         }
 
+        const customerId = await resolveSchedulingCustomerId(req.pool, {
+            authUser,
+            merchantId: req.merchantId || (profile ? profile.merchantId : null) || null,
+            email,
+            firstName,
+            lastName,
+            phone
+        });
+
         const [result] = await req.pool.execute(`
             INSERT INTO scheduling_bookings (
                 user_id, merchant_id, first_name, last_name, email, phone,
@@ -820,7 +830,7 @@ router.post('/book', schedulingBookingValidation, async (req, res) => {
                 status, confirmed_date, confirmed_time, payment_status, amount_charged, payment_reference
             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         `, [
-            authUser?.id || null,
+            customerId,
             profile ? profile.merchantId : null,
             firstName,
             lastName,
@@ -1255,6 +1265,16 @@ function allowLeadSubmit(ip) {
     return entry.count <= max;
 }
 
+function splitLeadName(fullName) {
+    const parts = String(fullName || '')
+        .trim()
+        .split(/\s+/)
+        .filter(Boolean);
+    if (!parts.length) return { firstName: '', lastName: '' };
+    if (parts.length === 1) return { firstName: parts[0], lastName: '' };
+    return { firstName: parts[0], lastName: parts.slice(1).join(' ') };
+}
+
 router.post('/lead', async (req, res) => {
     try {
         const ip = req.ip || req.headers['x-forwarded-for'] || req.socket?.remoteAddress || '';
@@ -1297,20 +1317,56 @@ router.post('/lead', async (req, res) => {
         const interestLabels = {
             demo: 'Free in-home demo',
             service: 'Service / repair',
+            driveway: '$100 driveway & walkway wash',
+            other: 'Deck, patio, fence, house, or bigger job',
             question: 'General question',
         };
         const interestLabel = interestLabels[interest] || (interest ? interest : 'Not specified');
 
-        const recipients = await resolveStoreNotifyRecipients(req.pool, req.merchantId || null);
-        if (!recipients.length) {
-            logger.warn('Scheduling lead skipped — no store notify recipients', {
+        const { firstName, lastName } = splitLeadName(name);
+        const customerId = await resolveSchedulingCustomerId(req.pool, {
+            authUser: null,
+            merchantId: req.merchantId || null,
+            email: email || null,
+            firstName,
+            lastName,
+            phone: phone || phoneRaw || null,
+        });
+
+        if (customerId) {
+            logger.info('Digital card lead saved to customer database', {
+                customerId,
                 merchantId: req.merchantId || null,
+                source,
+                interest: interestLabel,
             });
-            return res.status(503).json({
-                error: 'Store notification inbox is not configured. Please call the shop.',
+            // Best-effort note so staff see how they arrived (admin_user_id may be nullable).
+            try {
+                const noteLines = [
+                    `Digital card lead (${source})`,
+                    `Interest: ${interestLabel}`,
+                    message ? `Message: ${message}` : null,
+                ].filter(Boolean);
+                await req.pool.execute(
+                    `INSERT INTO customer_notes (user_id, admin_user_id, note_type, content, is_pinned)
+                     VALUES (?, NULL, 'general', ?, 0)`,
+                    [customerId, noteLines.join('\n').slice(0, 2000)]
+                );
+            } catch (noteErr) {
+                logger.warn('Digital card lead note skipped', {
+                    customerId,
+                    error: noteErr && noteErr.message,
+                });
+            }
+        } else {
+            logger.warn('Digital card lead could not link to customer row', {
+                merchantId: req.merchantId || null,
+                hasEmail: Boolean(email),
+                hasPhone: Boolean(phone),
             });
         }
 
+        const recipients = await resolveStoreNotifyRecipients(req.pool, req.merchantId || null);
         const { resolveMerchantOutboundIdentity } = require('../utils/merchantOutboundMail');
         const { isMailConfigured, sendMail } = require('../utils/mailTransporter');
         const identity = await resolveMerchantOutboundIdentity(req.pool, { preferBookingEmail: true });
@@ -1325,6 +1381,7 @@ router.post('/lead', async (req, res) => {
             phone ? `Phone: ${phone}` : null,
             `Interest: ${interestLabel}`,
             `Source: ${source}`,
+            customerId ? `Customer ID: ${customerId}` : null,
             message ? '' : null,
             message ? `Message:\n${message}` : null,
         ]
@@ -1345,48 +1402,56 @@ router.post('/lead', async (req, res) => {
             ${phone ? `<p><strong>Phone:</strong> ${escapeHtml(phone)}</p>` : ''}
             <p><strong>Interest:</strong> ${escapeHtml(interestLabel)}</p>
             <p><strong>Source:</strong> ${escapeHtml(source)}</p>
+            ${customerId ? `<p><strong>Customer ID:</strong> ${escapeHtml(String(customerId))}</p>` : ''}
             ${message ? `<hr><p>${escapeHtml(message).replace(/\n/g, '<br>')}</p>` : ''}`;
 
-        if (!isMailConfigured()) {
+        let anySent = false;
+        if (!recipients.length) {
+            logger.warn('Scheduling lead notify skipped — no store notify recipients', {
+                merchantId: req.merchantId || null,
+                customerId: customerId || null,
+            });
+        } else if (!isMailConfigured()) {
             logger.info('Scheduling lead intake (mail not configured)', {
                 name,
                 email: email || null,
                 phone: phone || null,
                 interest: interestLabel,
                 merchantId: req.merchantId || null,
+                customerId: customerId || null,
             });
-            return res.json({
-                success: true,
-                message: 'Thanks — we received your info.',
-                mailed: false,
-            });
-        }
-
-        let anySent = false;
-        for (const to of recipients) {
-            try {
-                const result = await sendMail({
-                    to,
-                    subject,
-                    text,
-                    html,
-                    replyTo: email || undefined,
-                    ...identity.mailFields,
-                    logTag: 'Digital card lead',
-                });
-                if (result?.sent) anySent = true;
-            } catch (mailErr) {
-                logger.error('Digital card lead mail failed', { to, error: mailErr.message });
+        } else {
+            for (const to of recipients) {
+                try {
+                    const result = await sendMail({
+                        to,
+                        subject,
+                        text,
+                        html,
+                        replyTo: email || undefined,
+                        ...identity.mailFields,
+                        logTag: 'Digital card lead',
+                    });
+                    if (result?.sent) anySent = true;
+                } catch (mailErr) {
+                    logger.error('Digital card lead mail failed', { to, error: mailErr.message });
+                }
             }
         }
 
-        if (!anySent) {
+        // Customer DB write is the primary success path; email notify is best-effort.
+        if (!customerId && !anySent) {
             return res.status(503).json({
-                error: 'Could not deliver your info. Please call the shop.',
+                error: 'Could not save your info. Please call the shop.',
             });
         }
 
-        res.json({ success: true, message: 'Thanks — we received your info.' });
+        res.json({
+            success: true,
+            message: 'Thanks — we received your info.',
+            mailed: anySent,
+            saved: Boolean(customerId),
+        });
     } catch (error) {
         logger.error('Scheduling lead error:', error);
         res.status(500).json({ error: 'Could not send your info. Please try again.' });
