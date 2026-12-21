@@ -314,6 +314,15 @@ async function ensurePosSchema(pool) {
         logger.warn(`Database: pos_support_agents — ${logger.formatMysqlError(e)}`);
     }
     try {
+        await pool.query(
+            `ALTER TABLE pos_support_agents ADD COLUMN merchant_id VARCHAR(36) NULL`
+        );
+    } catch (e) {
+        if (e?.errno !== 1060 && e?.code !== 'ER_DUP_FIELDNAME') {
+            logger.warn(`Database: pos_support_agents.merchant_id — ${logger.formatMysqlError(e)}`);
+        }
+    }
+    try {
         await pool.query(`
             CREATE TABLE IF NOT EXISTS pos_support_sessions (
                 id INT AUTO_INCREMENT PRIMARY KEY,

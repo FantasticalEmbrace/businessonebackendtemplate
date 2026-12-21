@@ -73,13 +73,20 @@ function mapAgentRow(row, { includePassword = false } = {}) {
     return agent;
 }
 
-async function listSupportAgents(pool) {
+async function listSupportAgents(pool, merchantId = null) {
+    const params = [];
+    let merchantSql = '';
+    if (merchantId) {
+        merchantSql = ' WHERE merchant_id = ?';
+        params.push(merchantId);
+    }
     const [rows] = await pool.execute(
         `SELECT id, machine_label, hostname, platform, os_version, rustdesk_id,
                 register_label, notes, is_active, last_seen_at, last_remote_at,
                 agent_key_prefix, created_at, updated_at
-         FROM pos_support_agents
-         ORDER BY machine_label ASC, id ASC`
+         FROM pos_support_agents${merchantSql}
+         ORDER BY machine_label ASC, id ASC`,
+        params
     );
     return (rows || []).map((row) => mapAgentRow(row));
 }
@@ -93,7 +100,7 @@ async function findAgentByToken(pool, token) {
     return rows[0] || null;
 }
 
-async function registerSupportAgent(pool, body, { enrollKey }) {
+async function registerSupportAgent(pool, body, { enrollKey, merchantId = null }) {
     assertEnrollKey(enrollKey);
 
     const machineLabel = String(body.machineLabel || body.machine_label || body.hostname || 'Register PC')
@@ -121,8 +128,8 @@ async function registerSupportAgent(pool, body, { enrollKey }) {
     const [result] = await pool.execute(
         `INSERT INTO pos_support_agents
          (agent_key_hash, agent_key_prefix, machine_label, hostname, platform, os_version,
-          rustdesk_id, rustdesk_password_enc, register_label, last_seen_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)`,
+          rustdesk_id, rustdesk_password_enc, register_label, merchant_id, last_seen_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)`,
         [
             apiKeyHash,
             prefix,
@@ -132,7 +139,8 @@ async function registerSupportAgent(pool, body, { enrollKey }) {
             String(body.osVersion || body.os_version || '').trim().slice(0, 128) || null,
             rustdeskId,
             passwordEnc,
-            String(body.registerLabel || body.register_label || '').trim().slice(0, 64) || null
+            String(body.registerLabel || body.register_label || '').trim().slice(0, 64) || null,
+            merchantId || null
         ]
     );
 
@@ -208,10 +216,15 @@ function buildConnectLinks(agent, servers) {
     return links;
 }
 
-async function beginRemoteSession(pool, agentId, adminUserId) {
-    const [rows] = await pool.execute(`SELECT * FROM pos_support_agents WHERE id = ? LIMIT 1`, [
-        Number(agentId)
-    ]);
+async function beginRemoteSession(pool, agentId, adminUserId, merchantId = null) {
+    const params = [Number(agentId)];
+    let sql = `SELECT * FROM pos_support_agents WHERE id = ?`;
+    if (merchantId) {
+        sql += ` AND merchant_id = ?`;
+        params.push(merchantId);
+    }
+    sql += ` LIMIT 1`;
+    const [rows] = await pool.execute(sql, params);
     const row = rows[0];
     if (!row || !row.is_active) {
         const err = new Error('Support agent not found');

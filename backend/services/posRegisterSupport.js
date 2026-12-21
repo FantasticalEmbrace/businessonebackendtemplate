@@ -71,7 +71,13 @@ async function updateDeviceSupportMeta(pool, deviceRecordId, meta) {
     );
 }
 
-async function listRegistersForSupport(pool) {
+async function listRegistersForSupport(pool, merchantId = null) {
+    const params = [];
+    let merchantSql = '';
+    if (merchantId) {
+        merchantSql = ' AND d.merchant_id = ?';
+        params.push(merchantId);
+    }
     const [rows] = await pool.execute(
         `SELECT d.id, d.device_label, d.key_prefix, d.is_active, d.last_seen_at, d.platform,
                 d.app_version, d.support_rustdesk_id,
@@ -81,8 +87,9 @@ async function listRegistersForSupport(pool) {
            ON s.pos_device_id = d.id
           AND s.status IN ('pending', 'awaiting_consent', 'connecting', 'active')
           AND s.expires_at > CURRENT_TIMESTAMP
-         WHERE d.is_active = 1
-         ORDER BY d.device_label ASC`
+         WHERE d.is_active = 1${merchantSql}
+         ORDER BY d.device_label ASC`,
+        params
     );
 
     const seen = new Set();

@@ -86,9 +86,11 @@ function createMerchantAccountsMiddleware(fallbackPool) {
             }
 
             if (!row) {
+                const opsPath = path.startsWith('/api/platform/ops');
                 return res.status(400).json({
-                    error:
-                        'Shop account required. Send X-Website-Api-Key, X-Pos-Api-Key, or X-Merchant-Account.',
+                    error: opsPath
+                        ? 'Shop account required for ops. Send X-Merchant-Account or X-Website-Api-Key for this shop.'
+                        : 'Shop account required. Send X-Website-Api-Key, X-Pos-Api-Key, or X-Merchant-Account.',
                     code: 'MERCHANT_ACCOUNT_REQUIRED'
                 });
             }

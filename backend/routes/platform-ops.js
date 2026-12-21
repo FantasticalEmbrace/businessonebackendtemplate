@@ -11,7 +11,7 @@ router.use(authenticatePlatformHubSecret);
 
 router.get('/merchant-overview', async (req, res) => {
     try {
-        const overview = await buildMerchantOverview(req.pool);
+        const overview = await buildMerchantOverview(req.pool, req.merchantId || null);
         res.json(overview);
     } catch (e) {
         logger.error('Merchant overview error:', e);
@@ -29,8 +29,8 @@ router.get('/support', async (req, res) => {
             rustDeskServerConfig
         } = require('../services/posSupportAgent');
         const [registers, agents] = await Promise.all([
-            registerSupport.listRegistersForSupport(req.pool),
-            listSupportAgents(req.pool)
+            registerSupport.listRegistersForSupport(req.pool, req.merchantId || null),
+            listSupportAgents(req.pool, req.merchantId || null)
         ]);
         const base = getStoreBaseUrl() || '';
         res.json({
@@ -54,10 +54,14 @@ router.post('/support/registers/:deviceId/session', async (req, res) => {
     try {
         const registerSupport = require('../services/posRegisterSupport');
         const deviceId = Number(req.params.deviceId);
-        const [devices] = await req.pool.execute(
-            `SELECT id, platform FROM pos_devices WHERE id = ? AND is_active = 1 LIMIT 1`,
-            [deviceId]
-        );
+        const deviceParams = [deviceId];
+        let deviceSql = `SELECT id, platform FROM pos_devices WHERE id = ? AND is_active = 1`;
+        if (req.merchantId) {
+            deviceSql += ` AND merchant_id = ?`;
+            deviceParams.push(req.merchantId);
+        }
+        deviceSql += ` LIMIT 1`;
+        const [devices] = await req.pool.execute(deviceSql, deviceParams);
         if (!devices[0]) return res.status(404).json({ error: 'Register not found' });
 
         let sessionRow = await registerSupport.getActiveSessionForDevice(req.pool, deviceId);
@@ -95,7 +99,7 @@ router.post('/support/registers/:deviceId/session', async (req, res) => {
 router.post('/support/agents/:id/connect', async (req, res) => {
     try {
         const { beginRemoteSession } = require('../services/posSupportAgent');
-        const session = await beginRemoteSession(req.pool, req.params.id, 0);
+        const session = await beginRemoteSession(req.pool, req.params.id, 0, req.merchantId || null);
         res.json(session);
     } catch (e) {
         const status = e.code === 'NOT_FOUND' || e.code === 'NO_RUSTDESK_ID' ? 404 : 500;

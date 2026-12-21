@@ -51,7 +51,10 @@ router.post('/register', async (req, res) => {
             req.headers['x-pos-support-enroll'] ||
             req.body?.enroll_key ||
             req.body?.enrollKey;
-        const result = await registerSupportAgent(req.pool, req.body || {}, { enrollKey });
+        const result = await registerSupportAgent(req.pool, req.body || {}, {
+            enrollKey,
+            merchantId: req.merchantId || null
+        });
         res.status(201).json({
             success: true,
             agentId: result.agentId,
