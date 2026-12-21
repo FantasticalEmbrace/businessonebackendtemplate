@@ -58,6 +58,44 @@ async function findBySlug(pool, slug) {
     return rows[0] || null;
 }
 
+function normalizeWebsiteOrigin(value) {
+    return String(value || '')
+        .trim()
+        .replace(/\/+$/, '')
+        .slice(0, 500);
+}
+
+async function findByWebsiteOrigin(pool, websiteOrigin) {
+    const origin = normalizeWebsiteOrigin(websiteOrigin);
+    if (!origin) return null;
+    const variants = new Set([origin, `${origin}/`]);
+    try {
+        const url = new URL(origin.includes('://') ? origin : `https://${origin}`);
+        const host = url.host.toLowerCase();
+        variants.add(`https://${host}`);
+        variants.add(`https://${host}/`);
+        variants.add(`http://${host}`);
+        variants.add(`http://${host}/`);
+        if (host.startsWith('www.')) {
+            const bare = host.slice(4);
+            variants.add(`https://${bare}`);
+            variants.add(`https://${bare}/`);
+        } else {
+            variants.add(`https://www.${host}`);
+            variants.add(`https://www.${host}/`);
+        }
+    } catch {
+        /* keep the trimmed origin variants */
+    }
+    const list = [...variants];
+    const placeholders = list.map(() => '?').join(', ');
+    const [rows] = await pool.execute(
+        `SELECT * FROM platform_merchants WHERE website_origin IN (${placeholders}) LIMIT 1`,
+        list
+    );
+    return rows[0] || null;
+}
+
 async function resolveByKey(pool, { websiteApiKey, deviceKey, slug } = {}) {
     if (websiteApiKey) {
         const hash = hashTenantSecret(websiteApiKey);
@@ -598,6 +636,7 @@ module.exports = {
     findByBillingEmail,
     findById,
     findBySlug,
+    findByWebsiteOrigin,
     resolveByKey,
     provisionTenant,
     registerDeviceKey,

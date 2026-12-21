@@ -26,16 +26,22 @@ function isOnline(lastSeenAt) {
     return Date.now() - new Date(lastSeenAt).getTime() <= ONLINE_WINDOW_MS;
 }
 
-async function sumSalesSince(pool, since) {
+async function sumSalesSince(pool, since, merchantId = null) {
+    const params = [since];
+    let merchantSql = '';
+    if (merchantId) {
+        merchantSql = ' AND merchant_id = ?';
+        params.push(merchantId);
+    }
     const [rows] = await pool.execute(
         `SELECT COALESCE(sales_channel, 'online') AS channel,
                 COUNT(*) AS order_count,
                 COALESCE(SUM(total_amount), 0) AS total
          FROM orders
          WHERE payment_status = 'paid'
-           AND created_at >= ?
+           AND created_at >= ?${merchantSql}
          GROUP BY COALESCE(sales_channel, 'online')`,
-        [since]
+        params
     );
     let inStore = 0;
     let online = 0;
@@ -63,8 +69,14 @@ async function sumSalesSince(pool, since) {
     };
 }
 
-async function countUnfulfilledOnline(pool) {
+async function countUnfulfilledOnline(pool, merchantId = null) {
     try {
+        const params = [];
+        let merchantSql = '';
+        if (merchantId) {
+            merchantSql = ' AND merchant_id = ?';
+            params.push(merchantId);
+        }
         const [rows] = await pool.execute(
             `SELECT COUNT(*) AS c FROM orders
              WHERE payment_status = 'paid'
@@ -72,7 +84,8 @@ async function countUnfulfilledOnline(pool) {
                AND LOWER(COALESCE(status, '')) NOT IN (
                     'shipped', 'delivered', 'completed', 'cancelled', 'canceled',
                     'refunded', 'voided', 'returned'
-               )`
+               )${merchantSql}`,
+            params
         );
         return Number(rows[0]?.c) || 0;
     } catch (e) {
@@ -81,9 +94,15 @@ async function countUnfulfilledOnline(pool) {
     }
 }
 
-async function countLabelWork(pool) {
+async function countLabelWork(pool, merchantId = null) {
     let needsCreate = null;
     let unprinted = null;
+    const params = [];
+    let merchantSql = '';
+    if (merchantId) {
+        merchantSql = ' AND o.merchant_id = ?';
+        params.push(merchantId);
+    }
     try {
         const [rows] = await pool.execute(
             `SELECT COUNT(*) AS c
@@ -93,7 +112,8 @@ async function countLabelWork(pool) {
                AND LOWER(COALESCE(o.status, '')) NOT IN (
                     'cancelled', 'canceled', 'refunded', 'voided', 'delivered'
                )
-               AND (o.label_url IS NULL OR o.label_url = '')`
+               AND (o.label_url IS NULL OR o.label_url = '')${merchantSql}`,
+            params
         );
         needsCreate = Number(rows[0]?.c) || 0;
     } catch {
@@ -108,7 +128,8 @@ async function countLabelWork(pool) {
                AND o.label_printed_at IS NULL
                AND LOWER(COALESCE(o.status, '')) NOT IN (
                     'cancelled', 'canceled', 'refunded', 'voided'
-               )`
+               )${merchantSql}`,
+            params
         );
         unprinted = Number(rows[0]?.c) || 0;
     } catch {
@@ -117,33 +138,41 @@ async function countLabelWork(pool) {
     return { needsCreate, unprinted };
 }
 
-async function countOpenSupportSessions(pool) {
+async function countOpenSupportSessions(pool, merchantId = null) {
     try {
-        const [rows] = await pool.execute(
-            `SELECT COUNT(*) AS c FROM pos_register_support_sessions
-             WHERE status IN ('pending', 'awaiting_consent', 'connecting', 'active')
-               AND (expires_at IS NULL OR expires_at > CURRENT_TIMESTAMP)`
-        );
+        const params = [];
+        let sql = `SELECT COUNT(*) AS c FROM pos_register_support_sessions s
+             WHERE s.status IN ('pending', 'awaiting_consent', 'connecting', 'active')
+               AND (s.expires_at IS NULL OR s.expires_at > CURRENT_TIMESTAMP)`;
+        if (merchantId) {
+            sql = `SELECT COUNT(*) AS c FROM pos_register_support_sessions s
+             INNER JOIN pos_devices d ON d.id = s.pos_device_id
+             WHERE s.status IN ('pending', 'awaiting_consent', 'connecting', 'active')
+               AND (s.expires_at IS NULL OR s.expires_at > CURRENT_TIMESTAMP)
+               AND d.merchant_id = ?`;
+            params.push(merchantId);
+        }
+        const [rows] = await pool.execute(sql, params);
         return Number(rows[0]?.c) || 0;
     } catch {
         return null;
     }
 }
 
-async function buildMerchantOverview(pool) {
+async function buildMerchantOverview(pool, merchantId = null) {
     const storeBaseUrl = getStoreBaseUrl() || '';
     const posRegisterUrl = String(
         process.env.POS_REGISTER_URL || 'https://pos.businessonecomprehensive.com'
     ).replace(/\/+$/, '');
 
     const [today, week, devices, license, unfulfilled, labels, openSupport] = await Promise.all([
-        sumSalesSince(pool, startOfLocalDay()),
-        sumSalesSince(pool, startOfLocalWeek()),
-        listDevices(pool).catch(() => []),
+        sumSalesSince(pool, startOfLocalDay(), merchantId),
+        sumSalesSince(pool, startOfLocalWeek(), merchantId),
+        listDevices(pool, merchantId).catch(() => []),
         loadMerchantLicense(pool).catch(() => null),
-        countUnfulfilledOnline(pool),
-        countLabelWork(pool),
-        countOpenSupportSessions(pool)
+        countUnfulfilledOnline(pool, merchantId),
+        countLabelWork(pool, merchantId),
+        countOpenSupportSessions(pool, merchantId)
     ]);
 
     const registerRows = (devices || []).map((d) => ({

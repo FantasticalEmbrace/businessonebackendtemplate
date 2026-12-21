@@ -9,6 +9,8 @@ const {
     resolveByKey,
     publicMerchant,
     findById,
+    findBySlug,
+    findByWebsiteOrigin,
     findByBillingEmail,
     resetOwnerAdminCredentials
 } = require('../services/tenantProvision');
@@ -291,6 +293,25 @@ router.post('/directory/resolve', async (req, res) => {
         });
     } catch (e) {
         res.status(500).json({ error: e.message || 'Resolve failed' });
+    }
+});
+
+/** Ops: find an existing shop by id, slug, or website origin. Public fields only. */
+router.post('/tenants/lookup', requireProvisionAuth, async (req, res) => {
+    try {
+        const id = String(req.body?.id || '').trim();
+        const slug = String(req.body?.slug || '').trim();
+        const websiteOrigin = String(req.body?.websiteOrigin || '').trim();
+        let row = null;
+        if (id) row = await findById(req.pool, id);
+        if (!row && slug) row = await findBySlug(req.pool, slug);
+        if (!row && websiteOrigin) row = await findByWebsiteOrigin(req.pool, websiteOrigin);
+        if (!row) {
+            return res.status(404).json({ error: 'Shop account not found', code: 'NOT_FOUND' });
+        }
+        res.json({ account: publicMerchant(row) });
+    } catch (e) {
+        res.status(500).json({ error: e.message || 'Lookup failed', code: e.code || 'LOOKUP_FAILED' });
     }
 });
 

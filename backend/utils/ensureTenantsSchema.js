@@ -95,7 +95,9 @@ async function ensureTenantsSchema(pool) {
         'product_categories',
         'brands',
         'pos_equipment',
-        'store_settings'
+        'store_settings',
+        'pos_support_agents',
+        'pos_register_support_sessions'
     ];
     for (const t of tables) {
         await ensureMerchantIdColumn(pool, t);

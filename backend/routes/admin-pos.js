@@ -877,8 +877,8 @@ router.get('/support/registers', async (req, res) => {
         const registerSupport = require('../services/posRegisterSupport');
         const { listSupportAgents, isEnrollConfigured, rustDeskServerConfig } = require('../services/posSupportAgent');
         const [registers, agents] = await Promise.all([
-            registerSupport.listRegistersForSupport(req.pool),
-            listSupportAgents(req.pool)
+            registerSupport.listRegistersForSupport(req.pool, req.merchantId || null),
+            listSupportAgents(req.pool, req.merchantId || null)
         ]);
         res.json({
             registers,
@@ -1005,7 +1005,7 @@ router.post('/support/sessions/:id/end', async (req, res) => {
 router.post('/support/agents/:id/connect', async (req, res) => {
     try {
         const { beginRemoteSession } = require('../services/posSupportAgent');
-        const session = await beginRemoteSession(req.pool, req.params.id, req.admin.id);
+        const session = await beginRemoteSession(req.pool, req.params.id, req.admin.id, req.merchantId || null);
         res.json(session);
     } catch (e) {
         const status = e.code === 'NOT_FOUND' || e.code === 'NO_RUSTDESK_ID' ? 404 : 500;
